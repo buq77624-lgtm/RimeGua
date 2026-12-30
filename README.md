@@ -78,6 +78,13 @@ flowchart LR
 
 本仓库代码采用 [MIT 许可](LICENSE)。第三方组件按各自许可分发，详见 [许可目录](host/licenses/) 和 [NOTICE](host/licenses/NOTICE.txt)。RimWorld 是 Ludeon Studios 的商标，本项目与 Ludeon Studios 无关。游戏文件由玩家自行提供，第三方模组归各自作者所有。
 
+### AI-assisted development / AI 开发致谢
+
+- **Google Gemini**：协助早期 RimeGua 启动器代码的实现。
+- **OpenAI Codex**：协助后续架构重构、测试与维护。
+
+AI credits acknowledge development assistance, not official endorsement or direct repository access.
+
 ## English
 
 RimeGua is an unofficial launcher and fork of [Port17](https://github.com/samilry/rimworld-android-port) for running the PC build of RimWorld locally on ARM64 Android devices with Vulkan. Release 1.0.8 targets RimWorld 1.7.5041. Import your own legally obtained PC game and DLC files.
