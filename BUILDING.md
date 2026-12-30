@@ -90,6 +90,19 @@ host/build-all.sh
 
 只改了一部分代码时，重新运行对应的那一步和最后一步即可。
 
+#### 正式更新沿用 1.0.8 签名
+
+维护者请用原始签名库。首次本地构建自动生成的密钥仅供开发，不能用于覆盖原版。保留原始密钥库和密码的离线备份，切勿删除、提交或发送给他人。请在可信环境审核源码、构建并确认版本码高于已发布版本，再执行以下步骤。也可以将输入换成自己构建并对齐的未签名 APK。
+
+```bash
+. host/env.sh
+export JAVA_HOME="$JDK"
+BT="$ANDROID_SDK/build-tools/34.0.0"
+python host/sign-release.py build/port17-tester.apk --build-tools "$BT" --keystore /path/to/original/port17.keystore --out build/RimeGua-release.apk
+```
+
+签名脚本读取 `PORT17_KS_PASS`，未设置时隐藏输入，沿用构建脚本的同密码约定。若开发密钥密码不同，先执行 `unset PORT17_KS_PASS`。脚本仅接受原包名、版本码大于 73 的启动器包，检查对齐、签名及 1.0.8 证书指纹后才输出新文件。不会生成密钥或覆盖已有 APK。只验签可运行 `python host/sign-release.py build/RimeGua-release.apk --build-tools "$BT" --verify-only`。发布前请在测试设备上从 1.0.8 覆盖安装并核对存档与模组。
+
 ### 5. 装到手机上、导入游戏
 
 手机要求：64 位 ARM（arm64-v8a）、Android 8.0 及以上、支持 Vulkan 的 GPU，导入时约 3 GB 空闲空间。
@@ -140,7 +153,7 @@ host/build-all.sh
 - **`missing: ...`**：脚本缺的东西和该做的事都写在这一行里：运行 `host/fetch-deps.sh`、设对应的变量，或者先运行前面的步骤。
 - **`SHA-256 ..., expected ...`**：下载的文件和构建用的不是同一个。GitHub 自动生成的标签压缩包在极少数情况下会变；这时请开 issue，不要直接改校验值。
 - **`not the Android NDK r23b`**：环境里的 `ANDROID_NDK` 指向别的 NDK。取消它（`unset ANDROID_NDK`）或指向 r23b。
-- **`set PORT17_KS_PASS ...`**：签名需要密码，见第 4 节。忘了密码的话，只能删掉 `port17.keystore` 重新生成，手机上要先卸载旧版本才能装新的。
+- **`set PORT17_KS_PASS ...`**：签名需要密码，见第 4 节。忘记密码请先恢复备份。请勿删除正式密钥库。另建开发密钥无法覆盖使用旧密钥的安装包。
 - **Slang 构建失败**：看 `native/slang/build-official.cmd` 的输出。常见原因是 Visual Studio 缺 C++ 工具、Windows SDK 或 CMake 组件，没装 Python 3，或者 `DEPS_DIR` 路径太长。修好后再运行 `native/build.sh slang`；要从头来，删掉 `$DEPS_DIR/src/slang-2026.19` 里的 `build`、`build-android-arm64-v8a` 和 `generators` 文件夹。
 - **社区排序规则下载失败**（没网或 GitHub 不可达）：`host/stage.sh` 停在 `node host/modrules/build.js`。联网后重试；或者把别处取得的 `communityRules.json` 放到 `host/modrules/` 下，运行 `node host/modrules/build.js --offline`。
 - **杀毒软件**：解压 NDK 时实时扫描会让它慢很多；可以把 `DEPS_DIR` 和仓库加入排除项。
@@ -234,6 +247,19 @@ The result is `build/port17-tester.apk` (about 56 MB). The first build creates `
 
 After changing part of the code, run that step again and then the last one.
 
+#### Release updates signed with the 1.0.8 key
+
+Maintainers should keep an offline backup of the original key and password. Never delete, commit or share them. A newly generated development key cannot update official installs. Review and build the sources in a trusted environment and increase the version code beyond the last published build. The input can also be your own aligned, unsigned port-only APK.
+
+```bash
+. host/env.sh
+export JAVA_HOME="$JDK"
+BT="$ANDROID_SDK/build-tools/34.0.0"
+python host/sign-release.py build/port17-tester.apk --build-tools "$BT" --keystore /path/to/original/port17.keystore --out build/RimeGua-release.apk
+```
+
+The script uses `PORT17_KS_PASS` for both passwords or prompts privately. Run `unset PORT17_KS_PASS` first if the development password differs. The script checks the package, version code (>73), payload, alignment, signature and 1.0.8 certificate before writing a new APK. It never generates keys or replaces an existing APK. To check a signed build, run `python host/sign-release.py build/RimeGua-release.apk --build-tools "$BT" --verify-only`. Test an upgrade from 1.0.8 on a test device and check saves and mods before release.
+
 ### 5. Install on a phone and import the game
 
 The phone needs 64-bit ARM (arm64-v8a), Android 8.0 or later, a Vulkan GPU, and about 3 GB of free storage for the import.
@@ -284,7 +310,7 @@ All of them are resolved in `host/env.sh`. Unset, a place is what `host/fetch-de
 - **`missing: ...`**: the line names what a script lacks and what to do: run `host/fetch-deps.sh`, set the variable, or run an earlier step first.
 - **`SHA-256 ..., expected ...`**: the download is not the file the port is built with. GitHub's generated tag archives change in rare cases; please open an issue rather than editing the checksum.
 - **`not the Android NDK r23b`**: an `ANDROID_NDK` in your environment points at another NDK. Unset it (`unset ANDROID_NDK`) or point it at r23b.
-- **`set PORT17_KS_PASS ...`**: signing needs the password, see section 4. A forgotten password means deleting `port17.keystore` and making a new one; the phone then needs the old version uninstalled before it takes the new one.
+- **`set PORT17_KS_PASS ...`**: signing needs the password, see section 4. Recover the password from a backup. Never delete the release keystore. A fresh development key cannot update installs signed with the old key.
 - **Slang fails to build**: read the output of `native/slang/build-official.cmd`. Usual causes are Visual Studio without the C++ tools, the Windows SDK or the CMake component, no Python 3, or a too long `DEPS_DIR`. Once fixed, run `native/build.sh slang`; to start over, delete the `build`, `build-android-arm64-v8a` and `generators` folders in `$DEPS_DIR/src/slang-2026.19`.
 - **The community load-order rules cannot be downloaded** (offline, GitHub unreachable): `host/stage.sh` stops at `node host/modrules/build.js`. Retry when online, or put a `communityRules.json` obtained elsewhere into `host/modrules/` and run `node host/modrules/build.js --offline`.
 - **Antivirus**: real-time scanning makes unpacking the NDKs much slower; consider excluding `DEPS_DIR` and the repository.

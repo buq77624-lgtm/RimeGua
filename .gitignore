@@ -13,7 +13,11 @@ logs/
 *.dll
 *.so
 *.pdb
-port17.keystore
+*.keystore
+*.p12
+*.jks
+*.pfx
+*.idsig
 Vulkan-Headers-1.3.296/
 dotnet-android-coreclr/
 savedata/
