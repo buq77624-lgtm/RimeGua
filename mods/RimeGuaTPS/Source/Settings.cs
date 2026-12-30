@@ -213,6 +213,7 @@ namespace RimeGuaTPS
             if(!details) return;
             Note("本次运行累计    ·    切换存档后继续计数\n少查 "+shortcuts.ToString("N0")+" 次    /    共检查 "+checks.ToString("N0")+" 次\n工作少，沿用原方式 "+small.ToString("N0")+" 次");
             Note("整理完成 "+Index.Builds+" 次    ·    中途失效 "+Index.Interrupted+" 次\n忙时等待 "+MobileBudget.waits+" 次    ·    追加处理 "+MobileBudget.resumed+" 次\n分小批 "+MobileBudget.bursts+" 次    ·    抽查 "+verified+" 次");
+            Note("分批查询提前排除 "+Index.PartialSkips+" 次    ·    少查 "+Index.PrefixEntriesSkipped+" 条预约记录");
             Note("自适应整理耗时 "+(MobileBudget.buildTicks*1000.0/System.Diagnostics.Stopwatch.Frequency).ToString("F1")+" 毫秒    ·    超时让步 "+MobileBudget.timedOut+" 次    ·    自动缩小批次 "+MobileBudget.shortened+" 次");
             if(!Trial.Running && ActionButton("清空工作和战斗统计")) {
                 MobileBudget.shortened=MobileBudget.timedOut=MobileBudget.buildTicks=0;
@@ -220,6 +221,7 @@ namespace RimeGuaTPS
                 MobileBudget.waits=MobileBudget.bursts=MobileBudget.resumed=0;
                 checks=shortcuts=small=verified=0;
                 Index.Builds=Index.Deferred=Index.Interrupted=Index.Indexed=0;
+                Index.PartialSkips=Index.PrefixEntriesSkipped=0;
                 Array.Clear(hits,0,hits.Length);
             }
         }

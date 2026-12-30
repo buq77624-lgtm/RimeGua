@@ -62,6 +62,14 @@ public class RG106Checks {
         check(!ModPrepStatus.verified(dir,stamp.replace("v16","v15")));
         check(!ModPrepStatus.verified(dir,"v16\n../game/test.dll\t3"));
         check(!ModPrepStatus.verified(dir,stamp.replace("\t3","\t9")));
+        check(ModPrepStatus.inspect(dir,stamp).prepared);
+        File next=put(dir,"1.7/Compat/Assemblies/Extra.rimunity","added");
+        ModPrepStatus.Inventory changed = ModPrepStatus.inspect(dir,stamp);
+        check(!changed.prepared && changed.files.size()==2);
+        put(dir,"Textures/Ignore.dll","texture");
+        check(ModPrepStatus.inspect(dir,stamp).files.size()==2);
+        check(next.delete() && ModPrepStatus.inspect(dir,stamp).prepared);
+        System.out.println("PASS new assembly folder, removed folder contents, ignored texture tree");
         put(dir,"1.7/RU/Assemblies/Extra.DLL","added");
         check(!ModPrepStatus.verified(dir,stamp));
         System.out.println("PASS RimUnity, cache version, file size, extra DLL and invalid path");

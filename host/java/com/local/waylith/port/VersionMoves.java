@@ -2,6 +2,8 @@ package com.local.waylith.port;
 
 import java.io.*;
 import java.util.*;
+import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
 
 /** Rename journal on the same volume. Replay is backwards and restartable. */
 final class VersionMoves {
@@ -60,15 +62,79 @@ final class VersionMoves {
     void importStarted() throws IOException {
         if(!new File(log,"import").createNewFile()) throw new IOException("无法登记导入");
     }
+    // Keep the previous core on the same filesystem. Only a committed transaction
+    // may discard it. No additional copy of Assets.zip or Data is needed.
+    File temporarySlot() throws IOException {
+        return checked(new File(log,"replaced"));
+    }
+
+    // Setup also creates files that were absent in the old version. A move-only
+    // journal could leave a new DLL, Rendering or setup marker in a restored game.
+    void prepareImport(File source) throws IOException {
+        File game = new File(root,"game");
+        Set<String> names = new LinkedHashSet<>(Arrays.asList("Data", "Rendering", "Assets.zip",
+            "Version.txt", "RimWorld.runtimeconfig.json", "RimWorld.deps.json", "port-setup.txt", "UnityStubs.dll"));
+        String[] dlls = source.list((dir,name) -> name.toLowerCase(Locale.ROOT).endsWith(".dll"));
+        if (dlls == null) throw new IOException("无法读取导入的程序集");
+        Collections.addAll(names, dlls);
+        File tmp = new File(log,"incoming.tmp");
+        try (FileOutputStream stream = new FileOutputStream(tmp);
+             DataOutputStream out = new DataOutputStream(stream)) {
+            for (String name : names) {
+                if (!new File(game,name).exists()) out.writeUTF(name);
+            }
+            out.writeUTF("");
+            out.flush();
+            stream.getFD().sync();
+        }
+        if (new File(root,"setup/original").exists()) throw new IOException("原版程序集尚未归档");
+        rename(tmp,new File(log,"incoming"));
+        importStarted();
+    }
+
+    private void undoImport() throws IOException {
+        File marker = new File(log,"incoming");
+        if (!marker.isFile()) return; // Also supports older move-only journals.
+        File game = checked(new File(root,"game"));
+        File partial = new File(log,"partial");
+        try (DataInputStream in = new DataInputStream(new FileInputStream(marker))) {
+            for (String name; !(name = in.readUTF()).isEmpty();) {
+                File entry = checked(new File(game,name));
+                if (!game.equals(entry.getParentFile()) || !name.equals(entry.getName())
+                        || (entry.isDirectory() && !name.equals("Data") && !name.equals("Rendering")))
+                    throw new IOException("导入文件记录异常");
+                if (entry.exists()) rename(entry,new File(partial,name));
+            }
+        }
+        File original = checked(new File(root,"setup/original"));
+        if (original.exists()) rename(original,new File(partial,"original"));
+        // Remove before replaying moves so a second recovery cannot remove restored files.
+        Files.delete(marker.toPath());
+    }
+
     void finish() throws IOException {
-        File done=new File(log.getParentFile(), ".switch-done-"+UUID.randomUUID());
+        File done = new File(log.getParentFile(), ".switch-done-"+UUID.randomUUID());
         rename(log,done);
-        File[] files=done.listFiles();
-        if (files!=null) for (File f:files) if (f.isFile()) f.delete();
-        done.delete();
+        // Commit is the rename. A cleanup failure must never trigger rollback.
+        try {
+            Files.walkFileTree(done.toPath(), new SimpleFileVisitor<Path>() {
+                @Override public FileVisitResult visitFile(Path path, BasicFileAttributes attrs) throws IOException {
+                    Files.delete(path);
+                    return FileVisitResult.CONTINUE;
+                }
+                @Override public FileVisitResult postVisitDirectory(Path dir, IOException failure) throws IOException {
+                    if (failure != null) throw failure;
+                    Files.delete(dir);
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException | SecurityException e) {
+            System.err.println("Version cleanup pending: " + done.getName() + " " + e);
+        }
     }
     void recover() throws IOException {
         if (!log.exists()) return;
+        undoImport();
         File[] ops=log.listFiles((d,n)->n.endsWith(".undo"));
         if (ops==null) throw new IOException("无法读取切换记录");
         Arrays.sort(ops, Collections.reverseOrder());

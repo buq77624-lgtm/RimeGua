@@ -392,16 +392,24 @@ namespace PortMobile
 					if (timing) mark = watch.ElapsedTicks;
 					GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true, false);
 					if (timing) gc1 = Lap(watch, ref mark);
-					GC.WaitForPendingFinalizers();
-					if (timing) finalizers = Lap(watch, ref mark);
-					// "Aggressive": everything is compacted, the large objects too, and the collector gives back all the memory it does
-					// not need now. (A forced compacting collection alone leaves it holding several hundred MiB of emptied regions
-					// against the next large allocations, sized by what the load needed.)
-					GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, true, true);
-					if (timing) gc2 = Lap(watch, ref mark);
+					GCMemoryInfo first = GC.GetGCMemoryInfo(GCKind.FullBlocking);
+					bool compact = TrimPolicy.NeedsCompaction(availKb, first.HeapSizeBytes,
+						first.TotalCommittedBytes, first.FragmentedBytes, first.TotalAvailableMemoryBytes,
+						first.FinalizationPendingCount);
+					if (compact)
+					{
+						GC.WaitForPendingFinalizers();
+						if (timing) finalizers = Lap(watch, ref mark);
+						GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, true, true);
+						if (timing) gc2 = Lap(watch, ref mark);
+					}
+					else
+					{
+						gcMode = "single";
+					}
 					mallopt(M_PURGE_ALL, 0);
-					GCMemoryInfo collected = GC.GetGCMemoryInfo();
-					collection = "the collector's heap " + (before.HeapSizeBytes >> 20) + " -> " + (collected.HeapSizeBytes >> 20) + " MiB (committed " + (before.TotalCommittedBytes >> 20) + " -> "
+					GCMemoryInfo collected = compact ? GC.GetGCMemoryInfo() : first;
+					collection = gcMode + " GC, heap " + (before.HeapSizeBytes >> 20) + " -> " + (collected.HeapSizeBytes >> 20) + " MiB (committed " + (before.TotalCommittedBytes >> 20) + " -> "
 						+ (collected.TotalCommittedBytes >> 20) + ", large objects " + (before.GenerationInfo[3].SizeAfterBytes >> 20) + " -> " + (collected.GenerationInfo[3].SizeAfterBytes >> 20) + ") in " + watch.Elapsed.TotalMilliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms";
 				}
 				else

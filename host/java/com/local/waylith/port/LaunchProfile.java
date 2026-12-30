@@ -200,7 +200,7 @@ final class LaunchProfile {
                     if(e.current.exists()) archive(tx,c,e.current);
                     ModHistory.promote(tx,e.backup,e.current);
                 }
-                if (!LauncherBackend.writeModsConfigXml(config,p.version,p.ids,LauncherBackend.readKnownExpansions(config)))
+                if (!LauncherBackend.writeModsConfigXml(c,config,p.version,p.ids,LauncherBackend.readKnownExpansions(config)))
                     throw new IOException("保存配置失败");
                 tx.finish();
             } catch(Exception e) { tx.recover(); throw e; }

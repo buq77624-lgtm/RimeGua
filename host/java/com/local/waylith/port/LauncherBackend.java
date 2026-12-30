@@ -84,7 +84,13 @@ final class LauncherBackend
         void onProgress(int percent, String logLine);
     }
 
-    static final String RECOMMENDED_GAME = "1.7.5041";
+    // Use the APK's own metadata even before Payload.ensure has refreshed external storage.
+    static String recommendedGame(Context c)
+    {
+        String[] lines = readTextAsset(c, "version.txt").split("\\r?\\n");
+        if (lines.length > 1 && lines[1].trim().matches("1\\.7\\.\\d+")) return lines[1].trim();
+        return "1.7";
+    }
 
     static final class DashboardStats
     {
@@ -2163,7 +2169,7 @@ final class LauncherBackend
         s.saves = listSaves(c);
         s.saveCount = s.saves.size();
         for (SaveFileInfo save : s.saves) s.saveBytes += save.sizeBytes;
-        for (GameVersionInfo version : listGameVersions(c, false))
+        for (GameVersionInfo version : listGameVersions(c))
         {
             if (version.active) { s.activeVersion = version; break; }
         }
@@ -3338,6 +3344,21 @@ final class LauncherBackend
      * Stops an isolated CoreCLR service process (e.g. ":setup", ":modprep") and waits until it has completely exited.
      * Prevents delivering a new Intent to an older live process whose CoreCLR runtime is already initialized (0x80131022).
      */
+    static boolean isProcessRunningInApp(Context c, String suffix)
+    {
+        try
+        {
+            ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) return false;
+            List<ActivityManager.RunningAppProcessInfo> procs = am.getRunningAppProcesses();
+            if (procs == null) return false;
+            String target = c.getPackageName() + suffix;
+            for (ActivityManager.RunningAppProcessInfo pi : procs) { if (target.equals(pi.processName)) return true; }
+        }
+        catch (RuntimeException e) { Diagnostics.trail(c, "Process check failed: " + e); }
+        return false;
+    }
+
     static boolean stopIsolatedProcessAndWait(Context c, String suffix, Class<?> serviceClass, long timeoutMs)
     {
         if (c == null || suffix == null || suffix.isEmpty()) return true;
@@ -3346,8 +3367,8 @@ final class LauncherBackend
             try { c.stopService(new Intent(c, serviceClass)); } catch (Throwable ignored) {}
         }
         String target = c.getPackageName() + suffix;
-        long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMs);
-        long lastKillAt = 0L;
+        long deadline = android.os.SystemClock.elapsedRealtime() + Math.max(0L, timeoutMs);
+        long lastKillAt = -1000L;
         while (true)
         {
             boolean alive = false;
@@ -3359,7 +3380,7 @@ final class LauncherBackend
                     List<ActivityManager.RunningAppProcessInfo> procs = am.getRunningAppProcesses();
                     if (procs != null)
                     {
-                        long now = System.currentTimeMillis();
+                        long now = android.os.SystemClock.elapsedRealtime();
                         boolean shouldKill = (now - lastKillAt) >= 1000L;
                         for (ActivityManager.RunningAppProcessInfo pi : procs)
                         {
@@ -3379,7 +3400,7 @@ final class LauncherBackend
             }
             catch (Throwable ignored) {}
             if (!alive) return true;
-            if (System.currentTimeMillis() >= deadline) return false;
+            if (android.os.SystemClock.elapsedRealtime() >= deadline) return false;
             try { Thread.sleep(150L); }
             catch (InterruptedException ie)
             {
@@ -3558,12 +3579,12 @@ final class LauncherBackend
         return list;
     }
 
-    static boolean writeModsConfigXml(File dst, String version, List<String> activeIds, List<String> knownExpansions)
+    static boolean writeModsConfigXml(Context c, File dst, String version, List<String> activeIds, List<String> knownExpansions)
     {
         StringBuilder sb = new StringBuilder();
         sb.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
         sb.append("<ModsConfigData>\n");
-        sb.append("  <version>").append(xmlEscape(version != null && !version.isEmpty() ? version : RECOMMENDED_GAME)).append("</version>\n");
+        sb.append("  <version>").append(xmlEscape(version != null && !version.isEmpty() ? version : recommendedGame(c))).append("</version>\n");
         sb.append("  <activeMods>\n");
         for (String id : activeIds)
         {
@@ -3700,7 +3721,7 @@ final class LauncherBackend
             int nl = ver.indexOf('\n');
             if (nl > 0) ver = ver.substring(0, nl).trim();
         }
-        if (ver.isEmpty()) ver = RECOMMENDED_GAME;
+        if (ver.isEmpty()) ver = recommendedGame(c);
 
         StringBuilder metaIds = new StringBuilder();
         StringBuilder metaSteamIds = new StringBuilder();
@@ -3840,7 +3861,7 @@ final class LauncherBackend
         if (nl > 0) ver = ver.substring(0, nl).trim();
         List<String> known = readKnownExpansions(cur);
         if (known.isEmpty()) known = readKnownExpansions(pack.file);
-        return writeModsConfigXml(cur, ver, newIds, known);
+        return writeModsConfigXml(c, cur, ver, newIds, known);
     }
 
     static synchronized ModpackInfo importExternalModlist(Context c, String name, String xmlOrRmlContent)
@@ -3860,7 +3881,7 @@ final class LauncherBackend
         try {
             if (!result.file.createNewFile()) return null;
         } catch (IOException e) { return null; }
-        if (!writeModsConfigXml(result.file, ver, ids, known)
+        if (!writeModsConfigXml(c, result.file, ver, ids, known)
                 || !ids.equals(parseActiveModIds(readUtf8(result.file), true))) {
             result.file.delete();
             return null;
@@ -3979,33 +4000,14 @@ final class LauncherBackend
         }
         if (m.name == null || m.name.isEmpty()) m.name = dir.getName();
         File stamp = new File(dir, ".port17-prepared");
-        if (stamp.isFile())
-        {
-            String st = readUtf8(stamp).trim();
-            m.hasPrepStamp = ModPrepStatus.verified(dir,st);
-            int nl = st.indexOf('\n');
-            m.prepRuleLine = nl > 0 ? st.substring(0, nl).trim() : st;
-        }
-        m.dllCount = countDlls(dir, 0);
+        String st = stamp.isFile() ? readUtf8(stamp).trim() : "";
+        ModPrepStatus.Inventory inventory = ModPrepStatus.inspect(dir, st);
+        m.hasPrepStamp = inventory.prepared;
+        int nl = st.indexOf('\n');
+        m.prepRuleLine = nl > 0 ? st.substring(0, nl).trim() : st;
+        m.dllCount = inventory.files.size();
         m.hasCnFolder = hasChineseFolder(dir);
         return m;
-    }
-
-    private static int countDlls(File dir,int depth)
-    {
-        if (depth>6) return 0;
-        File[] files=dir.listFiles();
-        if(files==null) return 0;
-        int count=0;
-        for(File f:files) {
-            String n=f.getName().toLowerCase(Locale.ROOT);
-            if (n.startsWith(".") || n.equals("textures") || n.equals("languages") || n.equals("sounds")
-                || n.equals("defs") || n.equals("patches") || n.equals("source") || n.equals("about")
-                || (n.equals("rimunityruntime") && new File(f,"runtime.json").isFile())) continue;
-            if(f.isDirectory()) count+=countDlls(f,depth+1);
-            else if(ModPrepStatus.assembly(n)) count++;
-        }
-        return count;
     }
 
     private static boolean hasChineseFolder(File modDir)
@@ -6873,11 +6875,16 @@ final class LauncherBackend
 
     static List<GameVersionInfo> listGameVersions(Context c)
     {
-        return listGameVersions(c, true);
+        try { return readGameVersions(c); }
+        catch (IOException e) {
+            Diagnostics.trail(c, "Version registry unavailable: " + e);
+            return new ArrayList<>();
+        }
     }
 
-    // Stats workers must never overwrite a registry while the player edits a binding.
-    private static List<GameVersionInfo> listGameVersions(Context c, boolean persist)
+    // Display and background statistics must never write a stale registry over a transaction.
+    // Mutations use the checked reader so a corrupt registry cannot silently turn into [].
+    static List<GameVersionInfo> readGameVersions(Context c) throws IOException
     {
         List<GameVersionInfo> list = new ArrayList<GameVersionInfo>();
         File regFile = versionRegistryFile(c);
@@ -6888,32 +6895,33 @@ final class LauncherBackend
             {
                 JSONObject root = new JSONObject(readUtf8(regFile));
                 activeId = root.optString("activeId", "");
-                JSONArray arr = root.optJSONArray("versions");
-                if (arr != null)
+                JSONArray arr = root.getJSONArray("versions");
+                Set<String> ids = new HashSet<>();
+                for (int i = 0; i < arr.length(); i++)
                 {
-                    for (int i = 0; i < arr.length(); i++)
-                    {
-                        JSONObject o = arr.optJSONObject(i);
-                        if (o == null) continue;
-                        GameVersionInfo v = new GameVersionInfo();
-                        v.id = o.optString("id", "");
-                        v.name = o.optString("name", v.id);
-                        v.versionText = o.optString("versionText", "");
-                        v.dlcs = o.optString("dlcs", "无");
-                        v.boundModpack = o.optString("boundModpack", "");
-                        v.isolatedMods = o.optBoolean("isolatedMods", false);
-                        v.updatedAt = o.optLong("updatedAt", System.currentTimeMillis());
-                        v.active = v.id.equals(activeId);
-                        if (!v.id.isEmpty()) list.add(v);
-                    }
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) throw new IOException("无效版本记录");
+                    GameVersionInfo v = new GameVersionInfo();
+                    v.id = o.optString("id", "");
+                    v.name = o.optString("name", v.id);
+                    v.versionText = o.optString("versionText", "");
+                    v.dlcs = o.optString("dlcs", "无");
+                    v.boundModpack = o.optString("boundModpack", "");
+                    v.isolatedMods = o.optBoolean("isolatedMods", false);
+                    v.updatedAt = o.optLong("updatedAt", System.currentTimeMillis());
+                    v.active = v.id.equals(activeId);
+                    if (v.id.isEmpty() || v.id.startsWith(".") || !v.id.equals(new File(v.id).getName()) || !ids.add(v.id))
+                        throw new IOException("无效或重复的版本编号");
+                    list.add(v);
                 }
+                if (!activeId.isEmpty() && !ids.contains(activeId)) throw new IOException("当前版本记录缺失");
             }
-            catch (Throwable ignored) {}
+            catch (Exception e) { throw new IOException("版本登记文件读取失败，已保留原文件", e); }
         }
 
         // The live tree may be empty or already hold the incoming build until the journal commits.
         if(new File(versionsDir(c),".switch-pending").exists()) return list;
-        // Auto-seed or refresh active game from live game/ directory
+        // Synthesize a read-only view for older installs without a registry.
         File g = gameDir(c);
         File verFile = new File(g, "Version.txt");
         boolean liveReady = verFile.isFile() && new File(g, "Assets.zip").isFile()
@@ -6937,23 +6945,23 @@ final class LauncherBackend
             {
                 act = new GameVersionInfo();
                 act.id = "v_" + sanitizeName(liveShort).replace('.', '_');
+                String baseId = act.id;
+                Set<String> taken = new HashSet<>();
+                for (GameVersionInfo version : list) taken.add(version.id);
+                for (int i = 2; taken.contains(act.id); i++) act.id = baseId + "_" + i;
                 act.name = "RimWorld " + liveShort;
                 act.versionText = liveFull;
                 act.dlcs = liveDlcs;
-                List<ModpackInfo> packs = listModpacks(c);
-                act.boundModpack = packs.isEmpty() ? "" : packs.get(0).name;
+                act.boundModpack = "";
                 act.isolatedMods = false;
                 act.active = true;
                 act.updatedAt = System.currentTimeMillis();
                 list.add(0, act);
-                if (persist) saveVersionRegistry(c, list);
             }
             else
             {
-                boolean changed = !liveFull.equals(act.versionText) || !liveDlcs.equals(act.dlcs);
                 act.versionText = liveFull;
                 act.dlcs = liveDlcs;
-                if (persist && changed) saveVersionRegistry(c, list);
             }
         }
         return list;
@@ -6995,32 +7003,41 @@ final class LauncherBackend
         catch (Throwable ignored) { return false; }
     }
 
-    static void bindModpackToVersion(Context c, String versionId, String modpackName)
-    {
-        List<GameVersionInfo> list = listGameVersions(c);
-        for (GameVersionInfo v : list)
-        {
-            if (v.id.equals(versionId))
-            {
-                v.boundModpack = modpackName != null ? modpackName : "";
-                break;
+    /** Bind to an archived version without touching live mods. For the active version commit both files together. */
+    static boolean bindModpackToVersion(Context c, String versionId, boolean expectedActive, ModpackInfo pack) throws IOException {
+        try (GameFiles lock = new GameFiles(c)) {
+            List<GameVersionInfo> versions = readGameVersions(c);
+            GameVersionInfo target = null;
+            for (GameVersionInfo v : versions) {
+                if (versionId == null ? v.active : v.id.equals(versionId)) target = v;
             }
-        }
-        saveVersionRegistry(c, list);
-    }
+            if (versionId != null && (target == null || target.active != expectedActive))
+                throw new IOException("版本已变化，请刷新后重试");
+            if (pack == null || !pack.file.isFile() || readActiveModIds(pack.file).isEmpty())
+                throw new IOException("方案文件已移动或未包含有效排序");
+            if (expectedActive && (isGameProcessRunning(c) || isProcessRunningInApp(c, ":setup")))
+                throw new IOException("请先退出游戏并等待本体处理完成");
 
-    static void setVersionIsolatedMods(Context c, String versionId, boolean isolated)
-    {
-        List<GameVersionInfo> list = listGameVersions(c);
-        for (GameVersionInfo v : list)
-        {
-            if (v.id.equals(versionId))
-            {
-                v.isolatedMods = isolated;
-                break;
+            VersionMoves tx = new VersionMoves(extDir(c), versionsDir(c));
+            tx.begin();
+            try {
+                if (expectedActive) {
+                    tx.snapshot(modsConfigFile(c));
+                    createOrderSnapshot(c, "切换方案前");
+                    if (!applyModpack(c, pack)) throw new IOException("无法应用排序");
+                }
+                if (target != null) {
+                    tx.snapshot(versionRegistryFile(c));
+                    target.boundModpack = pack.name;
+                    if (!saveVersionRegistry(c, versions)) throw new IOException("版本登记失败");
+                }
+                tx.finish();
+                return target != null;
+            } catch (IOException | RuntimeException failure) {
+                tx.recover();
+                throw failure;
             }
         }
-        saveVersionRegistry(c, list);
     }
 
     private static Set<String> buildPortFixedNames(Context c)
@@ -7067,6 +7084,7 @@ final class LauncherBackend
         if (!new File(versionsDir(c), ".switch-pending").exists() && !new File(LaunchProfile.previous(c),"pending").exists()) return true;
         if (LauncherTaskManager.hasExclusiveGameCoreTask()) return false;
         try (GameFiles guard = new GameFiles(c)) {
+            if (isGameProcessRunning(c) || isProcessRunningInApp(c, ":setup")) return false;
             new VersionMoves(extDir(c),versionsDir(c)).recover();
             invalidateModIndexCache(c);
             return true;
@@ -7082,8 +7100,9 @@ final class LauncherBackend
         try (GameFiles guard = new GameFiles(c)) {
             File versions=versionsDir(c), game=gameDir(c);
             VersionMoves tx=new VersionMoves(extDir(c),versions);
+            if (isProcessRunningInApp(c, ":setup")) return "请等待本体处理完成";
             tx.recover();
-            List<GameVersionInfo> list=listGameVersions(c);
+            List<GameVersionInfo> list=readGameVersions(c);
             GameVersionInfo cur=null, target=null;
             for (GameVersionInfo v : list) {
                 if (v.active) cur=v;
@@ -7150,54 +7169,64 @@ final class LauncherBackend
         } catch (Exception e) { return e.getMessage()==null?"版本切换中断":e.getMessage(); }
     }
 
-    static boolean deleteGameVersion(Context c, String targetId)
+    static void deleteGameVersion(Context c, String targetId) throws IOException
     {
-        List<GameVersionInfo> list = listGameVersions(c);
-        GameVersionInfo toRemove = null;
-        for (GameVersionInfo v : list)
-        {
-            if (v.id.equals(targetId) && !v.active)
-            {
-                toRemove = v;
-                break;
+        try (GameFiles guard = new GameFiles(c)) {
+            if (isGameProcessRunning(c) || isProcessRunningInApp(c, ":setup"))
+                throw new IOException("请先退出游戏并等待本体处理完成");
+            List<GameVersionInfo> list = readGameVersions(c);
+            GameVersionInfo target = null;
+            for (GameVersionInfo v : list) if (v.id.equals(targetId) && !v.active) target = v;
+            if (target == null) throw new IOException("版本已切换或移除，请刷新");
+            File versions = versionsDir(c);
+            File slot = new File(versions, target.id);
+            if (!target.id.startsWith("v_") || !versions.getCanonicalFile().equals(slot.getCanonicalFile().getParentFile())
+                    || java.nio.file.Files.isSymbolicLink(slot.toPath()) || (slot.exists() && !slot.isDirectory()))
+                throw new IOException("无效的版本目录");
+            VersionMoves tx = new VersionMoves(extDir(c), versions);
+            tx.begin();
+            try {
+                tx.snapshot(versionRegistryFile(c));
+                if (slot.exists()) tx.move(slot, tx.temporarySlot());
+                list.remove(target);
+                if (!saveVersionRegistry(c, list)) throw new IOException("版本登记失败");
+                tx.finish();
+            } catch (IOException | RuntimeException failure) {
+                tx.recover();
+                throw failure;
             }
         }
-        if (toRemove == null) return false;
-        deleteRecursive(new File(versionsDir(c), toRemove.id));
-        list.remove(toRemove);
-        saveVersionRegistry(c, list);
-        return true;
     }
 
-    static String stashActiveVersionForNewImport(Context c) throws IOException
+    // Called under the same GameFiles lock as setup, validation, commit and recovery.
+    static String stageGameImport(Context c, List<GameVersionInfo> list, boolean asNew,
+                                  VersionMoves tx, File source) throws IOException
     {
-        GameVersionInfo cur = getActiveGameVersion(c);
-        if (cur==null || !gameIsReady(c)) return null;
-        if (cur.boundModpack!=null && !cur.boundModpack.isEmpty() && !saveCurrentAsModpack(c,cur.boundModpack))
-            throw new IOException("无法备份原版本启用配置");
-        File versions=versionsDir(c), slot=new File(versions,cur.id);
-        if(!versions.getCanonicalFile().equals(slot.getCanonicalFile().getParentFile())) throw new IOException("归档路径错误");
-        VersionMoves tx=new VersionMoves(extDir(c),versions);
-        tx.begin();
-        try {
-            tx.snapshot(versionRegistryFile(c));
-            tx.snapshot(modsConfigFile(c));
-            File[] entries=gameDir(c).listFiles();
-            if(entries==null) throw new IOException("无法读取游戏文件");
-            Set<String> fixed=buildPortFixedNames(c);
-            for(File f:entries) if(isVersionOwnedGameEntry(f,fixed)) tx.move(f,new File(slot,"core/"+f.getName()));
-            File original=new File(extDir(c),"setup/original");
-            if(original.exists()) tx.move(original,new File(slot,"original"));
-            if(cur.isolatedMods && modsDir(c).exists()) tx.move(modsDir(c),new File(slot,"Mods"));
-            tx.importStarted();
-            return cur.id;
-        } catch(IOException e) {tx.recover();throw e;}
-    }
+        GameVersionInfo cur = null;
+        for (GameVersionInfo v : list) if (v.active) cur = v;
+        boolean archive = asNew && cur != null;
+        if (asNew && gameIsReady(c) && cur == null) throw new IOException("无法确定当前版本，未更改游戏");
+        if (archive && !cur.boundModpack.isEmpty() && modsConfigFile(c).isFile()) {
+            tx.snapshot(new File(modpacksDir(c), sanitizeName(cur.boundModpack) + ".xml"));
+            if (!saveCurrentAsModpack(c, cur.boundModpack)) throw new IOException("无法备份原版本启用配置");
+        }
 
-    static void rollbackStashedVersion(Context c,String oldId) throws IOException
-    {
-        if(oldId==null) return;
-        try(GameFiles guard=new GameFiles(c)) {new VersionMoves(extDir(c),versionsDir(c)).recover();}
+        File versions = versionsDir(c);
+        File slot = archive ? new File(versions,cur.id) : tx.temporarySlot();
+        if (archive && !versions.getCanonicalFile().equals(slot.getCanonicalFile().getParentFile()))
+            throw new IOException("归档路径错误");
+        tx.snapshot(versionRegistryFile(c));
+        tx.snapshot(modsConfigFile(c));
+        File game = gameDir(c);
+        File[] entries = game.listFiles();
+        if (entries == null) throw new IOException("无法读取游戏文件");
+        Set<String> fixed = buildPortFixedNames(c);
+        for (File f : entries) if (isVersionOwnedGameEntry(f,fixed)) tx.move(f,new File(slot,"core/"+f.getName()));
+        File original = new File(extDir(c),"setup/original");
+        if (original.exists()) tx.move(original,new File(slot,"original"));
+        if (archive && cur.isolatedMods && modsDir(c).exists()) tx.move(modsDir(c),new File(slot,"Mods"));
+        tx.prepareImport(source);
+        return archive ? cur.id : null;
     }
 
     /**
@@ -7235,23 +7264,26 @@ final class LauncherBackend
         if (nl > 0) ver = ver.substring(0, nl).trim();
         File parent = cfg.getParentFile();
         if (parent != null) parent.mkdirs();
-        return writeModsConfigXml(cfg, ver, active, known);
+        return writeModsConfigXml(c, cfg, ver, active, known);
     }
 
-    static GameVersionInfo finalizeImportedVersion(Context c, boolean asNewVersion, String oldActiveId)
+    static GameVersionInfo finalizeImportedVersion(Context c, List<GameVersionInfo> list, String oldActiveId) throws IOException
     {
         File g = gameDir(c);
+        if (findRimWorldRoot(g, 0) == null || new File(g, "Assets.zip").length() == 0
+                || new File(g, "Assembly-CSharp.dll").length() == 0 || !new File(g, "port-setup.txt").isFile())
+            throw new IOException("导入后游戏文件复核失败");
         String fullVer = readUtf8(new File(g, "Version.txt")).trim();
         int nl = fullVer.indexOf('\n');
         if (nl > 0) fullVer = fullVer.substring(0, nl).trim();
         String shortVer = readShortGameVersion(new File(g, "Version.txt"));
         if (shortVer.isEmpty()) shortVer = "1.7";
         String dlcs = detectDlcsInDataDir(new File(g, "Data"));
-        ensureInitialModsConfigSeeded(c);
+        if (!modsConfigFile(c).exists() && !ensureInitialModsConfigSeeded(c))
+            throw new IOException("无法创建初始模组配置");
         invalidateModIndexCache(c);
 
-        List<GameVersionInfo> list = listGameVersions(c);
-        if (!asNewVersion)
+        if (oldActiveId == null)
         {
             GameVersionInfo cur = null;
             for (GameVersionInfo v : list)
@@ -7264,7 +7296,7 @@ final class LauncherBackend
                 cur.versionText = fullVer;
                 cur.dlcs = dlcs;
                 cur.updatedAt = System.currentTimeMillis();
-                saveVersionRegistry(c, list);
+                if (!saveVersionRegistry(c, list)) throw new IOException("版本登记失败");
                 return cur;
             }
         }
@@ -7280,7 +7312,7 @@ final class LauncherBackend
             {
                 if (v.id.equals(uniqueId)) { exists = true; break; }
             }
-            if (!exists) break;
+            if (!exists && !new File(versionsDir(c), uniqueId).exists()) break;
             uniqueId = baseId + "_" + suffix++;
         }
 
@@ -7289,18 +7321,13 @@ final class LauncherBackend
         nv.name = "RimWorld " + shortVer;
         nv.versionText = fullVer;
         nv.dlcs = dlcs;
-        List<ModpackInfo> packs = listModpacks(c);
         nv.boundModpack = "";
         nv.isolatedMods = false;
         for(GameVersionInfo v:list) if(v.id.equals(oldActiveId) && v.isolatedMods) nv.isolatedMods=true;
         nv.active = true;
         nv.updatedAt = System.currentTimeMillis();
         list.add(0, nv);
-        if (!saveVersionRegistry(c,list)) throw new IllegalStateException("版本登记失败");
-        if(oldActiveId!=null) {
-            try {new VersionMoves(extDir(c),versionsDir(c)).finish();}
-            catch(IOException e) {throw new IllegalStateException("无法提交版本归档",e);}
-        }
+        if (!saveVersionRegistry(c,list)) throw new IOException("版本登记失败");
         return nv;
     }
 
@@ -7330,161 +7357,6 @@ final class LauncherBackend
             }
         }
         return null;
-    }
-
-    /** Unpacks/copies a user-selected RimWorld 1.7 zip or folder into files/import cleanly inside Launcher (zero black screen). */
-    static File unpackGameFromZipOrTree(Context c, android.net.Uri uri, boolean isFolder, AtomicBoolean cancel, ProgressCallback cb) throws Exception
-    {
-        File ext = extDir(c);
-        if (ext.getUsableSpace() < (2500L << 20))
-        {
-            throw new IOException("可用存储不足（需至少 2.5 GB）");
-        }
-        File importDir = new File(ext, "import");
-        deleteRecursive(importDir);
-        importDir.mkdirs();
-
-        if (isFolder)
-        {
-            if (cb != null) cb.onProgress(5, "正在读取游戏文件夹...");
-            String rootDocId = android.provider.DocumentsContract.getTreeDocumentId(uri);
-            ModImportResult counter = new ModImportResult();
-            copyGameTreeWithProgress(c, uri, rootDocId, importDir, counter, cancel, cb);
-        }
-        else
-        {
-            if (cb != null) cb.onProgress(4, "正在读取游戏压缩包...");
-            long totalZipBytes = 0L;
-            try
-            {
-                android.database.Cursor cur = c.getContentResolver().query(uri, new String[] { android.provider.OpenableColumns.SIZE }, null, null, null);
-                if (cur != null)
-                {
-                    try { if (cur.moveToFirst() && !cur.isNull(0)) totalZipBytes = cur.getLong(0); }
-                    finally { cur.close(); }
-                }
-            }
-            catch (Throwable ignored) {}
-
-            // Copy to temp zip or open directly via ZipInputStream with ZipNames.RAW
-            InputStream raw = c.getContentResolver().openInputStream(uri);
-            if (raw == null) throw new IOException("无法打开所选压缩包");
-            java.util.zip.ZipInputStream zis = new java.util.zip.ZipInputStream(raw, ZipNames.RAW);
-            String base = importDir.getCanonicalPath() + File.separator;
-            byte[] buf = new byte[65536];
-            long writtenBytes = 0L;
-            int fileCount = 0;
-            try
-            {
-                java.util.zip.ZipEntry ze;
-                while ((ze = zis.getNextEntry()) != null)
-                {
-                    if (cancel != null && cancel.get()) throw new IOException("已取消导入");
-                    String name = ZipNames.decode(ze.getName()).replace('\\', '/');
-                    while (name.startsWith("/")) name = name.substring(1);
-                    if (name.isEmpty() || name.contains("..")) continue;
-                    File out = new File(importDir, name);
-                    if (!out.getCanonicalPath().startsWith(base)) continue;
-                    if (ze.isDirectory() || name.endsWith("/"))
-                    {
-                        out.mkdirs();
-                        continue;
-                    }
-                    File parent = out.getParentFile();
-                    if (parent != null) parent.mkdirs();
-                    FileOutputStream fos = new FileOutputStream(out);
-                    try
-                    {
-                        int n;
-                        while ((n = zis.read(buf)) > 0)
-                        {
-                            fos.write(buf, 0, n);
-                            writtenBytes += n;
-                        }
-                    }
-                    finally { fos.close(); }
-                    fileCount++;
-                    if (cb != null && fileCount % 40 == 0)
-                    {
-                        // Estimated uncompressed ratio ~1.4x zip size
-                        long estTotal = totalZipBytes > 0 ? (long) (totalZipBytes * 1.45) : (1200L << 20);
-                        int pct = 5 + (int) Math.min(48L, (writtenBytes * 48L) / Math.max(1L, estTotal));
-                        cb.onProgress(pct, "正在解压 " + fileCount + " 个文件（" + formatBytes(writtenBytes) + "）");
-                    }
-                }
-            }
-            finally { zis.close(); }
-        }
-
-        if (cancel != null && cancel.get()) throw new IOException("已取消导入");
-        if (cb != null) cb.onProgress(55, "校验游戏本体结构...");
-        File found = findRimWorldRoot(importDir, 4);
-        if (found == null)
-        {
-            deleteRecursive(importDir);
-            throw new IOException("未在所选文件中找到完整的 RimWorld 1.7 本体（需包含 Version.txt、Assembly-CSharp.dll、Assets.zip 与 Data/Core）");
-        }
-        String ver = readShortGameVersion(new File(found, "Version.txt"));
-        if (!ver.startsWith("1.7."))
-        {
-            deleteRecursive(importDir);
-            throw new IOException("仅支持 RimWorld 1.7，当前所选版本为 " + ver);
-        }
-        return found;
-    }
-
-    private static void copyGameTreeWithProgress(Context c, android.net.Uri treeUri, String docId, File dstDir, ModImportResult res, AtomicBoolean cancel, ProgressCallback cb) throws IOException
-    {
-        if (cancel != null && cancel.get()) throw new IOException("已取消导入");
-        dstDir.mkdirs();
-        android.net.Uri childrenUri = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId);
-        android.database.Cursor cur = c.getContentResolver().query(childrenUri, new String[] {
-            android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE
-        }, null, null, null);
-        if (cur == null) return;
-        byte[] buf = new byte[65536];
-        try
-        {
-            while (cur.moveToNext())
-            {
-                if (cancel != null && cancel.get()) throw new IOException("已取消导入");
-                String cid = cur.getString(0);
-                String cname = cur.getString(1);
-                String mime = cur.getString(2);
-                if (cname == null || cname.contains("..")) continue;
-                if (android.provider.DocumentsContract.Document.MIME_TYPE_DIR.equals(mime))
-                {
-                    copyGameTreeWithProgress(c, treeUri, cid, new File(dstDir, cname), res, cancel, cb);
-                }
-                else
-                {
-                    android.net.Uri fileUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, cid);
-                    File outFile = new File(dstDir, cname);
-                    InputStream in = c.getContentResolver().openInputStream(fileUri);
-                    if (in == null) continue;
-                    FileOutputStream out = new FileOutputStream(outFile);
-                    try
-                    {
-                        int n;
-                        while ((n = in.read(buf)) > 0)
-                        {
-                            out.write(buf, 0, n);
-                            res.extractedBytes += n;
-                        }
-                        res.extractedFiles++;
-                    }
-                    finally { out.close(); in.close(); }
-                    if (cb != null && res.extractedFiles % 35 == 0)
-                    {
-                        int pct = 5 + (int) Math.min(48L, (res.extractedBytes * 48L) / (1100L << 20));
-                        cb.onProgress(pct, "正在复制 " + res.extractedFiles + " 个文件（" + formatBytes(res.extractedBytes) + "）");
-                    }
-                }
-            }
-        }
-        finally { cur.close(); }
     }
 
     // ---- Save Game List & Importer ----
@@ -7658,25 +7530,19 @@ final class LauncherBackend
         return fallback;
     }
 
-    // ---- Open Source Licenses Reader ----
-
-    static String readLicenseAsset(Context c, String relPath)
+    static String readTextAsset(Context c, String relPath)
     {
-        try
+        try (InputStream input = c.getAssets().open(relPath))
         {
-            InputStream in = c.getAssets().open(relPath);
-            try
-            {
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                byte[] buf = new byte[16384];
-                int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                return new String(out.toByteArray(), "UTF-8");
-            }
-            finally { in.close(); }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = input.read(buffer)) != -1) out.write(buffer, 0, count);
+            return out.toString("UTF-8");
         }
-        catch (Throwable ignored)
+        catch (IOException e)
         {
+            android.util.Log.w("RimeGua", "Cannot read " + relPath, e);
             return "";
         }
     }
@@ -8028,7 +7894,8 @@ final class LauncherBackend
         if (folders != null) for (File dir : folders)
         {
             if (dir.getName().startsWith(".")) continue;
-            out.put(dir.getAbsolutePath(), ModPrepStatus.verified(dir,readUtf8(new File(dir, ".port17-prepared"))));
+            File stamp = new File(dir, ".port17-prepared");
+            out.put(dir.getAbsolutePath(), stamp.isFile() && ModPrepStatus.inspect(dir,readUtf8(stamp)).prepared);
         }
         return out;
     }
@@ -8077,6 +7944,9 @@ final class LauncherBackend
         sb.append(tag).append(':').append(entries.size()).append(':').append(Long.toHexString(h));
     }
 
+    // Schema 8 selects one About.xml list per rule instead of merging game versions.
+    private static final int MOD_INDEX_SCHEMA = 8;
+
     static List<ModInspectItem> loadModIndexCache(Context c)
     {
         return loadModIndexCache(c, null);
@@ -8091,8 +7961,7 @@ final class LauncherBackend
             String raw = readUtf8(cacheFile);
             if (raw.isEmpty()) return null;
             JSONObject root = new JSONObject(raw);
-            // Schema 3 includes steamId, forceLoadAfter/Before, and dependency alternativePackageIds
-            if (root.optInt("schema", 1) < 7) return null;
+            if (root.optInt("schema", 1) != MOD_INDEX_SCHEMA) return null;
             String savedFp = root.optString("fp", "");
             String liveFp = (knownLiveFp != null && !knownLiveFp.isEmpty()) ? knownLiveFp : computeModDirsFingerprint(c);
             if (savedFp.isEmpty() || !savedFp.equals(liveFp)) return null;
@@ -8205,160 +8074,9 @@ final class LauncherBackend
             if (!raw.isEmpty())
             {
                 if (raw.charAt(0) == '\uFEFF') raw = raw.substring(1);
-                List<String> versions = new ArrayList<String>();
-                List<String> depsFallback16 = new ArrayList<String>();
-                List<String> laFallback16 = new ArrayList<String>();
-                List<String> lbFallback16 = new ArrayList<String>();
-                List<String> incFallback16 = new ArrayList<String>();
-                Map<String, List<String>> depAltsFallback16 = new LinkedHashMap<String, List<String>>();
-                boolean hasDeps17 = false, hasLa17 = false, hasLb17 = false, hasInc17 = false;
-                String curDepPkg = "";
-                List<String> curDepAlts = new ArrayList<String>();
-
-                try
-                {
-                    XmlPullParser p = XmlPullParserFactory.newInstance().newPullParser();
-                    p.setInput(new StringReader(raw));
-                    int depth = 0;
-                    String[] stack = new String[20];
-                    StringBuilder txt = new StringBuilder();
-                    int ev = p.getEventType();
-                    while (ev != XmlPullParser.END_DOCUMENT)
-                    {
-                        if (ev == XmlPullParser.START_TAG)
-                        {
-                            depth++;
-                            if (depth < stack.length)
-                            {
-                                String nm = p.getName();
-                                stack[depth] = nm != null ? nm.toLowerCase(Locale.US) : "";
-                            }
-                            if ((depth == 3 && "moddependencies".equals(stack[2]) && "li".equals(stack[3]))
-                                || (depth == 4 && "moddependenciesbyversion".equals(stack[2]) && "li".equals(stack[4])))
-                            {
-                                curDepPkg = "";
-                                curDepAlts.clear();
-                            }
-                            txt.setLength(0);
-                        }
-                        else if (ev == XmlPullParser.TEXT)
-                        {
-                            if (p.getText() != null) txt.append(p.getText());
-                        }
-                        else if (ev == XmlPullParser.END_TAG)
-                        {
-                            String cur = (depth >= 0 && depth < stack.length) ? stack[depth] : "";
-                            String s2 = (depth >= 2 && stack[2] != null) ? stack[2] : "";
-                            String s3 = (depth >= 3 && stack[3] != null) ? stack[3] : "";
-                            String s4 = (depth >= 4 && stack[4] != null) ? stack[4] : "";
-                            String s5 = (depth >= 5 && stack[5] != null) ? stack[5] : "";
-                            String val = txt.toString().trim();
-
-                            if (depth == 2)
-                            {
-                                if ("packageid".equals(cur) && !val.isEmpty()) item.packageId = val;
-                                else if ("name".equals(cur) && !val.isEmpty()) item.name = val;
-                                else if ("author".equals(cur) && !val.isEmpty()) item.author = val;
-                            }
-                            else if (depth == 3 && "supportedversions".equals(s2) && "li".equals(cur) && !val.isEmpty())
-                            {
-                                versions.add(val);
-                            }
-                            else if ("moddependencies".equals(s2))
-                            {
-                                if (depth == 4 && "packageid".equals(cur)) curDepPkg = normalizePkgId(val);
-                                else if (depth == 5 && "alternativepackageids".equals(s4) && "li".equals(cur)) addUniqueNormId(curDepAlts, val);
-                                else if (depth == 3 && "li".equals(cur))
-                                {
-                                    String pkg = !curDepPkg.isEmpty() ? curDepPkg : normalizePkgId(val);
-                                    if (!pkg.isEmpty())
-                                    {
-                                        addUniqueNormId(item.dependencies, pkg);
-                                        if (!curDepAlts.isEmpty()) addDepAlternatives(item.depAlternatives, pkg, curDepAlts);
-                                    }
-                                    curDepPkg = "";
-                                    curDepAlts.clear();
-                                }
-                            }
-                            else if ("moddependenciesbyversion".equals(s2))
-                            {
-                                if (depth == 5 && "packageid".equals(cur)) curDepPkg = normalizePkgId(val);
-                                else if (depth == 6 && "alternativepackageids".equals(s5) && "li".equals(cur)) addUniqueNormId(curDepAlts, val);
-                                else if (depth == 4 && "li".equals(cur))
-                                {
-                                    String pkg = !curDepPkg.isEmpty() ? curDepPkg : normalizePkgId(val);
-                                    if (!pkg.isEmpty())
-                                    {
-                                        if ("v1.7".equals(s3))
-                                        {
-                                            hasDeps17 = true;
-                                            addUniqueNormId(item.dependencies, pkg);
-                                            if (!curDepAlts.isEmpty()) addDepAlternatives(item.depAlternatives, pkg, curDepAlts);
-                                        }
-                                        else if ("v1.6".equals(s3))
-                                        {
-                                            addUniqueNormId(depsFallback16, pkg);
-                                            if (!curDepAlts.isEmpty()) addDepAlternatives(depAltsFallback16, pkg, curDepAlts);
-                                        }
-                                    }
-                                    curDepPkg = "";
-                                    curDepAlts.clear();
-                                }
-                            }
-                            else if ("loadafter".equals(s2) && depth == 3 && "li".equals(cur))
-                            {
-                                addUniqueNormId(item.loadAfter, val);
-                            }
-                            else if ("forceloadafter".equals(s2) && depth == 3 && "li".equals(cur))
-                            {
-                                addUniqueNormId(item.forceLoadAfter, val);
-                            }
-                            else if ("loadafterbyversion".equals(s2) && depth == 4 && "li".equals(cur))
-                            {
-                                if ("v1.7".equals(s3)) { hasLa17 = true; addUniqueNormId(item.loadAfter, val); }
-                                else if ("v1.6".equals(s3)) addUniqueNormId(laFallback16, val);
-                            }
-                            else if ("loadbefore".equals(s2) && depth == 3 && "li".equals(cur))
-                            {
-                                addUniqueNormId(item.loadBefore, val);
-                            }
-                            else if ("forceloadbefore".equals(s2) && depth == 3 && "li".equals(cur))
-                            {
-                                addUniqueNormId(item.forceLoadBefore, val);
-                            }
-                            else if ("loadbeforebyversion".equals(s2) && depth == 4 && "li".equals(cur))
-                            {
-                                if ("v1.7".equals(s3)) { hasLb17 = true; addUniqueNormId(item.loadBefore, val); }
-                                else if ("v1.6".equals(s3)) addUniqueNormId(lbFallback16, val);
-                            }
-                            else if ("incompatiblewith".equals(s2) && depth == 3 && "li".equals(cur))
-                            {
-                                addUniqueNormId(item.incompatibleWith, val);
-                            }
-                            else if ("incompatiblewithbyversion".equals(s2) && depth == 4 && "li".equals(cur))
-                            {
-                                if ("v1.7".equals(s3)) { hasInc17 = true; addUniqueNormId(item.incompatibleWith, val); }
-                                else if ("v1.6".equals(s3)) addUniqueNormId(incFallback16, val);
-                            }
-                            txt.setLength(0);
-                            depth--;
-                        }
-                        ev = p.next();
-                    }
-                }
-                catch (Throwable ignored) {}
-
-                if (!hasDeps17)
-                {
-                    for (String x : depsFallback16) addUniqueNormId(item.dependencies, x);
-                    for (Map.Entry<String, List<String>> e : depAltsFallback16.entrySet())
-                    {
-                        addDepAlternatives(item.depAlternatives, e.getKey(), e.getValue());
-                    }
-                }
-                if (!hasLa17) for (String x : laFallback16) addUniqueNormId(item.loadAfter, x);
-                if (!hasLb17) for (String x : lbFallback16) addUniqueNormId(item.loadBefore, x);
-                if (!hasInc17) for (String x : incFallback16) addUniqueNormId(item.incompatibleWith, x);
+                ModOrderMetadata metadata = ModOrderMetadata.parse(raw);
+                metadata.applyTo(item);
+                List<String> versions = metadata.versions;
 
                 // Regex fallback ONLY if XML was malformed (strips dependency blocks first)
                 if (item.packageId.isEmpty() || item.name.equals(dir.getName()))
@@ -8414,28 +8132,15 @@ final class LauncherBackend
         {
             item.steamId = readModSteamId(dir);
         }
-        File stamp = new File(dir, ".port17-prepared");
-        if (stamp.isFile())
-        {
-            String st = readUtf8(stamp).trim();
-            item.preppedV16 = ModPrepStatus.verified(dir,st);
+        if (!isOfficial) {
+            File stamp = new File(dir, ".port17-prepared");
+            ModPrepStatus.Inventory inventory = ModPrepStatus.inspect(dir, stamp.isFile() ? readUtf8(stamp).trim() : "");
+            item.preppedV16 = inventory.prepared;
+            item.dllCount = inventory.files.size();
         }
-        item.dllCount = isOfficial ? 0 : countDlls(dir, 0);
         item.hasCnFolder = hasChineseFolder(dir);
         item.aiFileCount = isOfficial ? 0 : countAiFilesQuick(dir);
         return item;
-    }
-
-    private static void addDepAlternatives(Map<String, List<String>> dst, String depPkg, List<String> alts)
-    {
-        if (depPkg == null || depPkg.isEmpty() || alts == null || alts.isEmpty()) return;
-        List<String> list = dst.get(depPkg);
-        if (list == null)
-        {
-            list = new ArrayList<String>();
-            dst.put(depPkg, list);
-        }
-        for (String a : alts) addUniqueNormId(list, a);
     }
 
     private static String readModSteamId(File dir)
@@ -8468,12 +8173,6 @@ final class LauncherBackend
             if (!Character.isDigit(s.charAt(i))) return false;
         }
         return true;
-    }
-
-    private static void addUniqueNormId(List<String> list, String rawId)
-    {
-        String n = normalizePkgId(rawId);
-        if (!n.isEmpty() && !n.contains(" ") && !list.contains(n)) list.add(n);
     }
 
     private static String unescapeXmlBasic(String s)
@@ -8611,7 +8310,7 @@ final class LauncherBackend
                 arr.put(o);
             }
             JSONObject root = new JSONObject();
-            root.put("schema", 7);
+            root.put("schema", MOD_INDEX_SCHEMA);
             root.put("fp", computeModDirsFingerprint(c));
             root.put("updatedAt", System.currentTimeMillis());
             root.put("mods", arr);
@@ -8662,79 +8361,7 @@ final class LauncherBackend
         if (raw.isEmpty()) return info;
         if (raw.charAt(0) == '\uFEFF') raw = raw.substring(1);
 
-        Set<String> depSeen = new HashSet<String>();
-        Set<String> afterSeen = new HashSet<String>();
-        Set<String> beforeSeen = new HashSet<String>();
-        Set<String> incompSeen = new HashSet<String>();
-
-        try
-        {
-            XmlPullParser p = XmlPullParserFactory.newInstance().newPullParser();
-            p.setInput(new StringReader(raw));
-            int depth = 0;
-            String section = "";
-            String depPkg = "", depName = "";
-            int ev = p.getEventType();
-            while (ev != XmlPullParser.END_DOCUMENT)
-            {
-                if (ev == XmlPullParser.START_TAG)
-                {
-                    depth++;
-                    String tag = p.getName();
-                    if (depth == 2)
-                    {
-                        if ("description".equalsIgnoreCase(tag))
-                        {
-                            String d = p.nextText();
-                            if (d != null)
-                            {
-                                d = d.replaceAll("<[^>]+>", "").trim();
-                                if (d.length() > 900) d = d.substring(0, 900) + "…";
-                                info.description = d;
-                            }
-                            depth--;
-                        }
-                        else if ("modDependencies".equalsIgnoreCase(tag) || "modDependenciesByVersion".equalsIgnoreCase(tag)) section = "deps";
-                        else if ("loadAfter".equalsIgnoreCase(tag) || "loadAfterByVersion".equalsIgnoreCase(tag)) section = "after";
-                        else if ("loadBefore".equalsIgnoreCase(tag) || "loadBeforeByVersion".equalsIgnoreCase(tag)) section = "before";
-                        else if ("incompatibleWith".equalsIgnoreCase(tag) || "incompatibleWithByVersion".equalsIgnoreCase(tag)) section = "incomp";
-                        else section = "";
-                    }
-                    else if ("deps".equals(section))
-                    {
-                        if ("li".equalsIgnoreCase(tag)) { depPkg = ""; depName = ""; }
-                        else if ("packageId".equalsIgnoreCase(tag)) { depPkg = p.nextText().trim(); depth--; }
-                        else if ("displayName".equalsIgnoreCase(tag)) { depName = p.nextText().trim(); depth--; }
-                    }
-                    else if (("after".equals(section) || "before".equals(section) || "incomp".equals(section)) && "li".equalsIgnoreCase(tag))
-                    {
-                        String v = p.nextText().trim();
-                        depth--;
-                        if (!v.isEmpty())
-                        {
-                            if ("after".equals(section) && info.loadAfter.size() < 16 && afterSeen.add(v)) info.loadAfter.add(v);
-                            else if ("before".equals(section) && info.loadBefore.size() < 16 && beforeSeen.add(v)) info.loadBefore.add(v);
-                            else if ("incomp".equals(section) && info.incompatibleWith.size() < 16 && incompSeen.add(v)) info.incompatibleWith.add(v);
-                        }
-                    }
-                }
-                else if (ev == XmlPullParser.END_TAG)
-                {
-                    String tag = p.getName();
-                    if ("deps".equals(section) && "li".equalsIgnoreCase(tag))
-                    {
-                        String label = !depName.isEmpty() ? (!depPkg.isEmpty() ? (depName + " (" + depPkg + ")") : depName) : depPkg;
-                        if (!label.isEmpty() && info.dependencies.size() < 20 && depSeen.add(label)) info.dependencies.add(label);
-                        depPkg = ""; depName = "";
-                    }
-                    if (depth == 2) section = "";
-                    depth--;
-                }
-                ev = p.next();
-            }
-        }
-        catch (Throwable ignored) {}
-
+        ModOrderMetadata.parse(raw).applyTo(info);
         if (info.description.isEmpty()) info.description = readModDescription(modDir);
         return info;
     }
@@ -10025,7 +9652,7 @@ final class LauncherBackend
         StringBuilder sb = new StringBuilder();
         sb.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
         sb.append("<ModsConfigData>\n");
-        sb.append("  <version>").append(xmlEscape(!ver.isEmpty() ? ver : RECOMMENDED_GAME)).append("</version>\n");
+        sb.append("  <version>").append(xmlEscape(!ver.isEmpty() ? ver : recommendedGame(c))).append("</version>\n");
         sb.append("  <activeMods>\n");
         for (String id : newActiveIds)
         {

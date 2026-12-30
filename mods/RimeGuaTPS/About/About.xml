@@ -1,6 +1,6 @@
 <ModMetaData>
   <name>RimeGua TPS+ · 手机优化</name>
-  <modVersion>2.0.3</modVersion>
+  <modVersion>2.0.4</modVersion>
   <author>RimeGua</author>
   <packageId>rimegua.mobile.tps</packageId>
   <supportedVersions><li>1.7</li></supportedVersions>
@@ -12,7 +12,7 @@
     </li>
   </modDependencies>
   <loadAfter><li>brrainz.harmony</li><li>ludeon.rimworld</li></loadAfter>
-  <description>2.0.3 · 减少小人找工作时的重复检查。忙碌时限制整理开销。默认沿用原版遇袭减速，可手动开启战斗保持倍速。
+  <description>2.0.4 · 减少小人找工作时的重复检查。忙碌时限制整理开销。默认沿用原版遇袭减速，可手动开启战斗保持倍速。
 
 启用后自动调整。地图控制栏点 TPS+ 即可切换模式、调整战斗倍速保护或测速。UI Rethemed 主栏自动改用统计图标。可在模组设置里更改或隐藏快捷入口。需要 Harmony，建议靠后加载。请勿与 RimTurbo 或独立 MP+ 同开。</description>
 </ModMetaData>

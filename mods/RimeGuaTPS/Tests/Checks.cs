@@ -27,6 +27,7 @@ class Checks
         UiCompatibility();
         TailCompatibility();
         Automatic();
+        PartialQueries();
         foreach (bool arm in new[]{true,false})
             foreach (bool sliced in new[]{true,false})
                 for(int mode=0;mode<3;mode++) Check(arm,sliced,mode);
@@ -134,6 +135,39 @@ class Checks
             !Trial.CanObserve(new HarmonyLib.Patches(none,withArg,none,none,none,none,none)) &&
             !Trial.CanObserve(new HarmonyLib.Patches(none,replacement,none,none,none,none,none)),"other hooks guarded");
         Console.WriteLine("PASS Main Bar icon routing, stock text, UI postfix coexistence and update guards");
+    }
+    static void PartialQueries() {
+        var options = new Options();
+        Index.Configure(options,true);
+        MobileBudget.Reset(options);
+        LocalTargetInfo Cell(int x) => new LocalTargetInfo(new IntVec3(x,0,1));
+        R Entry(int x) => new R(null,null,1,1,Cell(x),null);
+        var list = new List<R>();
+        for (int i=0;i<384;i++) list.Add(Entry(i));
+        void Probe(int wanted, bool expect) {
+            var index = new Index();
+            long before=Index.PartialSkips, saved=Index.PrefixEntriesSkipped;
+            for (int q=0;q<Index.Delay+1;q++)
+                Require(!index.Absent(list,1,Cell(wanted)),"early partial shortcut");
+            bool skip=index.Absent(list,1,Cell(wanted));
+            Require(skip==expect && Index.PartialSkips==before+(expect?1:0),"partial decision "+wanted);
+            Require(Index.PrefixEntriesSkipped==saved+(expect?288:0),"partial skip accounting");
+            if (skip) {
+                var previous=list[0];
+                list[0]=Entry(wanted);
+                Require(!index.Absent(list,2,Cell(wanted)),"mutation invalidates partial prefix");
+                list[0]=previous;
+            }
+        }
+        Probe(0,false);
+        Probe(383,false);
+        Probe(2000,true);
+        list.Add(Entry(388));
+        Probe(2000,false);
+        list.RemoveAt(384);
+        list[383]=null;
+        Probe(2000,false);
+        Console.WriteLine("PASS partial prefix, exact tail, null, cap, version change: 288/384 bypassed on negative lookup");
     }
     static void Automatic() {
         var o=new Options();

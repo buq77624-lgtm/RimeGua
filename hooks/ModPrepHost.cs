@@ -28,7 +28,8 @@ namespace PortHooks
 				string dir = Path.GetDirectoryName(Path.GetFullPath(assemblyPath));
 				for (int up = 0; up < 6 && !string.IsNullOrEmpty(dir); up++)
 				{
-					if (File.Exists(Path.Combine(dir, "About", "About.xml")) || File.Exists(Path.Combine(dir, "about", "about.xml")))
+					if (File.Exists(Path.Combine(dir, "About", "About.xml")) || File.Exists(Path.Combine(dir, "about", "about.xml"))
+						|| File.Exists(Path.Combine(dir, "About", "about.xml")) || File.Exists(Path.Combine(dir, "about", "About.xml")))
 					{
 						return dir;
 					}

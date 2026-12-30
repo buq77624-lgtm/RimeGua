@@ -100,28 +100,10 @@ final class Diagnostics
         });
     }
 
-    /**
-     * For the crash dialog: when the imported game is newer than the version the port was made for, the likely reason
-     * (a tester's crash at start, 2026-10-27: the port of 10-25 on 1.7.4990). Empty otherwise.
-     */
-    static String olderThanGame(Context context)
-    {
-        File ext = context.getExternalFilesDir(null);
-        String[] rules = MainActivity.readText(new File(ext, "setup/version.txt")).trim().split("\\s+");
-        String[] game = MainActivity.readText(new File(ext, "game/Version.txt")).trim().split("\\s+");
-        String builtFor = rules.length > 1 ? rules[1] : "", version = game.length > 0 ? game[0] : "";
-        if (MainActivity.buildOf(builtFor) > 0 && MainActivity.buildOf(version) > MainActivity.buildOf(builtFor))
-        {
-            return "很可能是因为安装包比游戏旧：游戏是 " + version + "，安装包是为 " + builtFor + " 做的。请先下载最新的安装包覆盖安装。\n\n";
-        }
-        return "";
-    }
-
-    /** From MainActivity.onCreate: the shortcut, and a report when the previous run ended badly. */
+    /** Report an abnormal exit without guessing the cause from an installed version. */
     static void onStart(final Activity activity)
     {
         recordJavaCrashes(activity);
-        addShortcut(activity);
         if (Build.VERSION.SDK_INT < 30)
         {
             return;
@@ -150,7 +132,7 @@ final class Diagnostics
                             }
                             new AlertDialog.Builder(activity)
                                 .setTitle("上次游戏异常退出")
-                                .setMessage(firstLine(found) + "\n\n" + olderThanGame(activity)
+                                .setMessage(firstLine(found) + "\n\n"
                                     + (where != null ? "诊断报告已保存到：" + where + "\n\n请把这个文件发给作者（里面是游戏日志和手机型号，API 密钥已打码）。"
                                     : "诊断报告没能保存。"))
                                 .setPositiveButton("好的", null)
@@ -172,56 +154,55 @@ final class Diagnostics
         return end < 0 ? text : text.substring(0, end);
     }
 
-    private static void addShortcut(Context context)
+    // Run from the launcher process so upgrades retire the old entry before the first game starts.
+    static void syncLauncherShortcuts(Context context)
     {
-        if (Build.VERSION.SDK_INT < 26)
-        {
-            return;
-        }
         try
         {
-            ShortcutManager shortcuts = context.getSystemService(ShortcutManager.class);
-            Intent intent = new Intent(Intent.ACTION_VIEW).setClassName(context.getPackageName(), ExportLogsActivity.class.getName());
-            ShortcutInfo info = new ShortcutInfo.Builder(context, "export-logs")
-                .setShortLabel("导出日志")
-                .setLongLabel("导出诊断日志")
-                .setIntent(intent)
-                .build();
-            java.util.List<ShortcutInfo> list = new java.util.ArrayList<ShortcutInfo>();
-            list.add(info);
-            // The tester's APK (it carries the setup): the game can be taken again from another copy (ReimportActivity).
-            File ext = context.getExternalFilesDir(null);
-            if (ext != null && new File(ext, "setup/PortSetup.dll").exists())
+            ShortcutManager manager = context.getSystemService(ShortcutManager.class);
+            if (manager == null) return;
+            List<String> existing = new ArrayList<>();
+            for (ShortcutInfo shortcut : manager.getDynamicShortcuts()) existing.add(shortcut.getId());
+            boolean legacy = existing.contains("reimport-game");
+            for (ShortcutInfo pinned : manager.getPinnedShortcuts())
             {
-                list.add(new ShortcutInfo.Builder(context, "reimport-game")
-                    .setShortLabel("重新导入游戏")
-                    .setLongLabel("重新导入游戏（换游戏版本）")
-                    .setIntent(new Intent(Intent.ACTION_VIEW).setClassName(context.getPackageName(), ReimportActivity.class.getName()))
+                if (pinned.isEnabled() && "reimport-game".equals(pinned.getId())) legacy = true;
+            }
+            if (legacy)
+            {
+                // Removes the dynamic entry and prevents old pinned copies opening the retired activity.
+                manager.disableShortcuts(Collections.singletonList("reimport-game"), "请在 RimeGua 的「版本与存档」中导入游戏");
+            }
+
+            List<ShortcutInfo> missing = new ArrayList<>();
+            if (!existing.contains("export-logs"))
+            {
+                missing.add(new ShortcutInfo.Builder(context, "export-logs")
+                    .setShortLabel("导出日志")
+                    .setLongLabel("导出诊断日志")
+                    .setIntent(new Intent(context, ExportLogsActivity.class).setAction(Intent.ACTION_VIEW))
                     .build());
             }
-            shortcuts.setDynamicShortcuts(list);
-        }
-        catch (Throwable t)
-        {
-            Log.w(TAG, "no export shortcut: " + t);
-        }
-        // The game's folders in the system's Files app (FilesProvider): most makers' launchers leave that app out, and a
-        // file chooser only picks, it does not copy. A call of its own: a launcher that refuses it keeps the ones above.
-        try
-        {
-            Intent files = FilesProvider.placesIntent(context);
-            if (files != null)
+            if (!existing.contains("game-files"))
             {
-                context.getSystemService(ShortcutManager.class).addDynamicShortcuts(java.util.Collections.singletonList(new ShortcutInfo.Builder(context, "game-files")
-                    .setShortLabel("存档和 Mod")
-                    .setLongLabel("在「文件」里打开存档、设置和 Mod")
-                    .setIntent(files)
-                    .build()));
+                Intent files = null;
+                try { files = FilesProvider.placesIntent(context); }
+                catch (RuntimeException e) { Log.w(TAG, "System file browser unavailable", e); }
+                if (files != null)
+                {
+                    missing.add(new ShortcutInfo.Builder(context, "game-files")
+                        .setShortLabel("存档和 Mod")
+                        .setLongLabel("在「文件」里打开存档、设置和 Mod")
+                        .setIntent(files)
+                        .build());
+                }
             }
+            if (!missing.isEmpty() && !manager.addDynamicShortcuts(missing))
+                Log.w(TAG, "Shortcut update rate limited");
         }
-        catch (Throwable t)
+        catch (RuntimeException e)
         {
-            Log.w(TAG, "no files shortcut: " + t);
+            Log.w(TAG, "Could not update launcher shortcuts", e);
         }
     }
 

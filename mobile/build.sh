@@ -12,7 +12,9 @@ need build/PortHooks.dll "PortHooks" "run hooks/build.sh first"
 mkdir -p build
 # The game version this build is made for (the staged game's), for the reminder at the main menu (mobile/VersionNotice.cs).
 # BUILT_FOR=1.7.xxxx mobile/build.sh pretends another, to see the reminder.
-echo "namespace PortMobile { internal static class BuiltFor { public const string Version = \"${BUILT_FOR:-$(head -1 build/game/Version.txt | cut -d' ' -f1)}\"; } }" > build/BuiltFor.cs
+GAME_TARGET=${BUILT_FOR:-$(head -1 build/game/Version.txt | tr -d '\r' | cut -d' ' -f1)}
+[[ "$GAME_TARGET" =~ ^1\.7\.[0-9]+$ ]] || { echo "Invalid RimWorld target: $GAME_TARGET" >&2; exit 1; }
+echo "namespace PortMobile { internal static class BuiltFor { public const string Version = \"$GAME_TARGET\"; } }" > build/BuiltFor.cs
 {
   echo "-nologo -target:library -optimize+ -nullable:disable -langversion:latest -nostdlib+ -noconfig -deterministic+ -unsafe+"
   echo "-out:build/PortMobile.dll"
@@ -25,4 +27,5 @@ echo "namespace PortMobile { internal static class BuiltFor { public const strin
 } > build/mobile.rsp
 dotnet "$CSC" @build/mobile.rsp
 cp build/PortMobile.dll build/game/
+printf "%s\n" "$GAME_TARGET" > build/PortMobile.version
 ls -la build/PortMobile.dll | awk '{print "PortMobile.dll", $5, "bytes"}'

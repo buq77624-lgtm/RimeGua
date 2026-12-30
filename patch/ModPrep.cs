@@ -333,10 +333,12 @@ internal static class ModPrep
 	/// file of the mod (textures, sounds, definitions: 50 000 files for a hundred mods), so that is done once, when the
 	/// stamp is written; a start reads the list and looks at the files it names (StampHolds).
 	/// </summary>
-	public static string StampOf(string root)
+	public static string StampOf(string root) => StampOfFiles(root, AssembliesBelow(root));
+
+	private static string StampOfFiles(string root, IEnumerable<string> files)
 	{
 		var lines = new List<string> { "v" + RulesVersion };
-		foreach (string file in AssembliesBelow(root).OrderBy(f => f, StringComparer.Ordinal))
+		foreach (string file in files.OrderBy(f => f, StringComparer.Ordinal))
 		{
 			if (NeedsDependencyCheck(file)) lines[0] = "v" + RulesVersion + "+deps";
 			lines.Add(Path.GetRelativePath(root, file).Replace('\\', '/') + "\t" + new FileInfo(file).Length);
@@ -388,10 +390,12 @@ internal static class ModPrep
 				int tab = lines[i].LastIndexOf('\t');
 				if (tab > 0)
 				{
-					string entry = lines[i].Substring(0, tab);
+					string entry = lines[i].Substring(0, tab).Replace('\\', '/');
+					if (Path.IsPathRooted(entry) || ("/" + entry + "/").Contains("/../") || listed.ContainsKey(entry)) return null;
 					if (!checkedDependencies && NeedsDependencyCheck(entry)) return null;
 					listed[entry] = long.Parse(lines[i].Substring(tab + 1).Trim());
 				}
+				else if (!string.IsNullOrWhiteSpace(lines[i])) return null;
 			}
 			return listed;
 		}
@@ -445,16 +449,37 @@ internal static class ModPrep
 		}
 	}
 
+	// Offline discovery already has the paths. Compare that inventory with the stamp
+	// instead of enumerating each parent again. A new version folder must be a miss.
+	public static bool PreparedInventory(string root, List<string> files)
+	{
+		var listed = ReadStamp(root);
+		if (listed == null || listed.Count < files.Count || files.Count == 0) return false;
+		DateTime cutoff = File.GetLastWriteTimeUtc(Path.Combine(root, StampName)).AddSeconds(2);
+		foreach (string file in files)
+		{
+			string key = Path.GetRelativePath(root, file).Replace('\\', '/');
+			if (!listed.TryGetValue(key, out long length)) return false;
+			var info = new FileInfo(file);
+			if (!info.Exists || info.Length != length || info.LastWriteTimeUtc > cutoff || !IsAssemblyFile(file))
+				return false;
+		}
+		// Historical stamps can include assemblies under folders skipped by discovery.
+		return listed.Count == files.Count || StampHolds(root, listed);
+	}
+
 	public static bool IsPrepared(string root)
 	{
 		Dictionary<string, long> listed = ReadStamp(root);
 		return listed != null && StampHolds(root, listed);
 	}
 
-	public static void WriteStamp(string root)
+	public static void WriteStamp(string root) => WriteStampFiles(root, AssembliesBelow(root));
+
+	private static void WriteStampFiles(string root, IEnumerable<string> files)
 	{
 		string path = Path.Combine(root, StampName);
-        File.WriteAllText(path + ".tmp", StampOf(root));
+        File.WriteAllText(path + ".tmp", StampOfFiles(root, files));
         File.Move(path + ".tmp", path, true);
 	}
 
@@ -483,7 +508,8 @@ internal static class ModPrep
 				result.VersionFolders.Add(Path.GetFileName(folder));
 			}
 		}
-		foreach (string file in AssembliesBelow(root).ToList())
+		var inputs = AssembliesBelow(root).ToList();
+		foreach (string file in inputs)
 		{
 			result.Files++;
 			string name = Path.GetFileName(file);
@@ -549,7 +575,7 @@ internal static class ModPrep
 			}
 		}
 		WriteOriginals(root, originals);
-        if (result.ProblemsThatMatter(new Version(1,7)).Count==0) WriteStamp(root);
+        if (result.ProblemsThatMatter(new Version(1,7)).Count==0) WriteStampFiles(root, inputs);
         else File.Delete(Path.Combine(root,StampName));
 		return result;
 	}

@@ -9,7 +9,8 @@
 //     swapchain each frame).
 //   - memory: host-visible memory that is not host-coherent needs explicit flushes, which the engine (written for
 //     desktop GPUs, whose host-visible memory is coherent) never does. Two remedies, chosen by options: "coherent"
-//     hides such memory types; "flush" keeps them and flushes every mapping of them before each queue submission.
+//     hides such memory types; "flush" synchronizes tracked mappings before submission and after a successful
+//     fence wait, up to MAX_SYNC_RANGES per call.
 //   - descriptor pools ("pools", on unless pools=0): the engine sizes its pools for a desktop driver, where a pool is
 //     bookkeeping in ordinary memory: a pool of 262 144 textures for every mesh renderer, pools of 2 048 sets for
 //     every frame in flight. Adreno's driver backs a pool with graphics memory when it is created, about 23 KiB a
@@ -118,9 +119,21 @@ static long g_pipelinesCreated, g_computePipelinesCreated, g_pipelineFailures;
 // Memory bookkeeping for the "flush" remedy.
 static uint32_t g_nonCoherentTypes; // bit mask of host-visible types that are not coherent
 #define MAX_MEMORY 8192
-typedef struct Memory { VkDeviceMemory memory; uint32_t type; VkDeviceSize size; int mapped; VkDeviceSize mapOffset, mapSize; } Memory;
+typedef struct Memory {
+    VkDeviceMemory memory;
+    VkDeviceSize mapOffset;
+    int mapped;
+} Memory;
 static Memory g_memory[MAX_MEMORY];
 static int g_memoryCount;
+static uint32_t g_mappedCount;
+
+// Protected by g_memoryLock. Cache only the range descriptors, never mapped
+// bytes: the host can write through a persistent pointer between any two submits.
+#define MAX_SYNC_RANGES 256
+static VkMappedMemoryRange g_mappedRanges[MAX_SYNC_RANGES];
+static uint32_t g_mappedRangeCount;
+static enum { RANGES_CHANGED, RANGES_SEEN, RANGES_CACHED } g_rangeState;
 static pthread_mutex_t g_memoryLock = PTHREAD_MUTEX_INITIALIZER;
 static long g_flushes, g_flushedRanges;
 
@@ -572,13 +585,25 @@ static PFN_vkDestroyPipelineCache real_DestroyPipelineCache;
 static PFN_vkGetPipelineCacheData real_GetPipelineCacheData;
 static PFN_vkMergePipelineCaches real_MergePipelineCaches;
 static char g_pipelineCachePath[1100];
+#define PC_MAX_BYTES (64ULL << 20)
+
+// A missing or truncated path leaves the shared cache usable in memory only.
+static void pc_build_path(char* path, size_t capacity, const char* xdg)
+{
+    if (!capacity) return;
+    path[0] = 0;
+    if (!xdg || !xdg[0]) return;
+    int n = snprintf(path, capacity, "%s/port17_vk_pipeline_cache.bin", xdg);
+    if (n < 0 || (size_t)n >= capacity) path[0] = 0;
+}
+
 static PipelineCacheFileHeader g_pipelineCacheHeader;
 static _Atomic int g_pipelineCacheDirty = 0;
 static _Atomic uint64_t g_pipelineCacheDirtySinceMs = 0;
 
 static _Atomic uint64_t g_lastPipelineSnapshotMs = 0;
 
-// Even with a background writer, vkGetPipelineCacheData runs on present.
+// Debounce after the most recent pipeline build and throttle full driver snapshots.
 // Keep the first quiet window, then coalesce bursts. Device shutdown always drains.
 static int pc_snapshot_due(int force, uint64_t now, uint64_t dirty, uint64_t last)
 {
@@ -624,12 +649,8 @@ static void pipeline_cache_init(VkDevice device, const VkPhysicalDevicePropertie
         return;
     }
 
-    const char* xdg = getenv("XDG_DATA_HOME");
-    char path[1100] = "";
-    if (xdg && xdg[0])
-    {
-        snprintf(path, sizeof path, "%s/port17_vk_pipeline_cache.bin", xdg);
-    }
+    char path[sizeof g_pipelineCachePath];
+    pc_build_path(path, sizeof path, getenv("XDG_DATA_HOME"));
 
     void* initialData = NULL;
     size_t initialSize = 0;
@@ -645,7 +666,7 @@ static void pipeline_cache_init(VkDevice device, const VkPhysicalDevicePropertie
                 hdr.deviceID == props->deviceID &&
                 hdr.driverVersion == props->driverVersion &&
                 memcmp(hdr.uuid, props->pipelineCacheUUID, VK_UUID_SIZE) == 0 &&
-                hdr.dataSize > 0 && hdr.dataSize <= (64ULL << 20))
+                hdr.dataSize > 0 && hdr.dataSize <= PC_MAX_BYTES)
             {
                 initialData = malloc((size_t)hdr.dataSize);
                 if (initialData && fread(initialData, 1, (size_t)hdr.dataSize, f) == (size_t)hdr.dataSize)
@@ -703,6 +724,7 @@ static void pipeline_cache_init(VkDevice device, const VkPhysicalDevicePropertie
     g_pipelineCacheHeader.driverVersion = props->driverVersion;
     memcpy(g_pipelineCacheHeader.uuid, props->pipelineCacheUUID, VK_UUID_SIZE);
     g_lastPipelineSnapshotMs = 0;
+    g_pipelineCacheDirtySinceMs = 0;
     g_pipelineCacheDirty = 0;
     pthread_mutex_unlock(&g_pipelineCacheLock);
     pthread_rwlock_unlock(&g_pipelineCacheRwLock);
@@ -711,10 +733,10 @@ static void pipeline_cache_init(VkDevice device, const VkPhysicalDevicePropertie
          initialSize > 0 ? "restored" : "initialized empty", initialSize);
 }
 
-// Only immutable bytes cross the thread boundary. No Vulkan handles on the I/O thread.
+// Once captured, writing this snapshot needs neither the device nor the cache lock.
 typedef struct {
     PipelineCacheFileHeader header;
-    char path[1100];
+    char path[sizeof g_pipelineCachePath];
     void* data;
     uint64_t snapshotMs;
     int forced;
@@ -724,9 +746,8 @@ static pthread_t g_pipelineWriter;
 static int g_writerStarted;
 static _Atomic int g_writerBusy;
 
-static void* pipeline_write(void* arg)
+static void pipeline_write(const PipelineWrite* job)
 {
-    PipelineWrite* job = arg;
     const uint64_t start = pc_monotonic_ms();
     char tmp[1120];
     snprintf(tmp, sizeof tmp, "%s.tmp", job->path);
@@ -743,7 +764,7 @@ static void* pipeline_write(void* arg)
         g_pipelineCacheDirtySinceMs = pc_monotonic_ms();
         g_pipelineCacheDirty = 1;
     }
-    // Distinguish driver work on present from file I/O on the writer.
+    // Time driver readback and file I/O separately.
     const uint64_t end = pc_monotonic_ms();
     const uint64_t ioMs = end >= start ? end - start : 0;
     const char* status = ok ? "saved" : "write failed";
@@ -756,23 +777,24 @@ static void* pipeline_write(void* arg)
              status, (size_t)job->header.dataSize, mode, (unsigned long long)job->snapshotMs, (unsigned long long)ioMs);
     }
     free(job->data);
-    free(job);
-    g_writerBusy = 0;
-    return NULL;
 }
 
-// Caller owns g_pipelineIo. On present never queue behind a pipeline builder.
+// The worker borrows the cache only under the write lock. Teardown joins it
+// before destroying the device. Present never reads or allocates the driver blob.
 static void pipeline_snapshot(int force)
 {
     if (!g_pipelineCacheEnabled) return;
 
     void* data = NULL;
     size_t size = 0;
-    PipelineCacheFileHeader hdr;
-    char path[1100] = "";
+    PipelineWrite job;
 
     if (force) pthread_rwlock_wrlock(&g_pipelineCacheRwLock);
-    else if (pthread_rwlock_trywrlock(&g_pipelineCacheRwLock) != 0) return;
+    else if (pthread_rwlock_trywrlock(&g_pipelineCacheRwLock) != 0) {
+        // No thread-creation loop on every present while pipelines are compiling.
+        g_pipelineCacheDirtySinceMs = pc_monotonic_ms();
+        return;
+    }
     pthread_mutex_lock(&g_pipelineCacheLock);
     if (!g_pipelineCacheDirty || !g_device || g_pipelineCache == VK_NULL_HANDLE || !real_GetPipelineCacheData || !g_pipelineCachePath[0])
     {
@@ -787,13 +809,14 @@ static void pipeline_snapshot(int force)
         pthread_rwlock_unlock(&g_pipelineCacheRwLock);
         return;
     }
-    if (real_GetPipelineCacheData(g_device, g_pipelineCache, &size, NULL) == VK_SUCCESS && size > 0 && size <= (64ULL << 20))
+    if (real_GetPipelineCacheData(g_device, g_pipelineCache, &size, NULL) == VK_SUCCESS && size > 0 && size <= PC_MAX_BYTES)
     {
-        data = malloc(size);
+        const size_t capacity = size;
+        data = malloc(capacity);
         if (data)
         {
             VkResult gr = real_GetPipelineCacheData(g_device, g_pipelineCache, &size, data);
-            if (gr != VK_SUCCESS)
+            if (gr != VK_SUCCESS || size > capacity)
             {
                 free(data);
                 data = NULL;
@@ -807,53 +830,58 @@ static void pipeline_snapshot(int force)
         g_pipelineCacheDirty = 0;
     }
     else g_pipelineCacheDirtySinceMs = snapshotEnd;
-    hdr = g_pipelineCacheHeader;
-    snprintf(path, sizeof path, "%s", g_pipelineCachePath);
+    job.header = g_pipelineCacheHeader;
+    snprintf(job.path, sizeof job.path, "%s", g_pipelineCachePath);
     pthread_mutex_unlock(&g_pipelineCacheLock);
     pthread_rwlock_unlock(&g_pipelineCacheRwLock);
     if (!data || !size) { free(data); return; }
-    PipelineWrite* job = malloc(sizeof *job);
-    if (job) {
-        job->snapshotMs = snapshotEnd >= nowMs ? snapshotEnd - nowMs : 0;
-        job->forced = force;
-        job->header = hdr;
-        job->header.dataSize = size;
-        job->data = data;
-        snprintf(job->path, sizeof job->path, "%s", path);
-        g_writerBusy = 1;
-        if (force) { pipeline_write(job); return; }
-        if (pthread_create(&g_pipelineWriter, NULL, pipeline_write, job) == 0) {
-            g_writerStarted = 1;
-            return;
-        }
-        g_writerBusy = 0;
-        free(job);
-    }
-    free(data);
-    g_pipelineCacheDirtySinceMs = pc_monotonic_ms();
-    g_pipelineCacheDirty = 1;
+    job.snapshotMs = snapshotEnd >= nowMs ? snapshotEnd - nowMs : 0;
+    job.forced = force;
+    job.header.dataSize = size;
+    job.data = data;
+    pipeline_write(&job);
 }
 
-static void pipeline_cache_flush(int force)
+static void* pipeline_snapshot_worker(void* unused)
 {
-    if (!force) {
-        if (!g_pipelineCacheEnabled || !g_pipelineCacheDirty || g_writerBusy) return;
-        uint64_t since = g_pipelineCacheDirtySinceMs, now = pc_monotonic_ms();
-        if (!pc_snapshot_due(0, now, since, g_lastPipelineSnapshotMs)) return;
-        if (pthread_mutex_trylock(&g_pipelineIo) != 0) return;
-        if (g_writerBusy) { pthread_mutex_unlock(&g_pipelineIo); return; }
-    } else pthread_mutex_lock(&g_pipelineIo);
+    (void)unused;
+    pipeline_snapshot(0);
+    g_writerBusy = 0;
+    return NULL;
+}
+
+// g_pipelineIo serializes scheduling with device teardown. The worker never takes it.
+static void pipeline_join_locked(void)
+{
     if (g_writerStarted) {
         pthread_join(g_pipelineWriter, NULL);
         g_writerStarted = 0;
     }
-    pipeline_snapshot(force);
+}
+
+static void pipeline_cache_schedule(void)
+{
+    if (!g_pipelineCacheEnabled || !g_pipelineCacheDirty || g_writerBusy) return;
+    if (!pc_snapshot_due(0, pc_monotonic_ms(), g_pipelineCacheDirtySinceMs, g_lastPipelineSnapshotMs)) return;
+    if (pthread_mutex_trylock(&g_pipelineIo) != 0) return;
+    if (!g_writerBusy && g_pipelineCacheEnabled && g_pipelineCacheDirty) {
+        pipeline_join_locked();
+        g_writerBusy = 1;
+        if (pthread_create(&g_pipelineWriter, NULL, pipeline_snapshot_worker, NULL) == 0) {
+            g_writerStarted = 1;
+        } else {
+            g_pipelineCacheDirtySinceMs = pc_monotonic_ms();
+            g_writerBusy = 0;
+        }
+    }
     pthread_mutex_unlock(&g_pipelineIo);
 }
 
 static VKAPI_ATTR void VKAPI_CALL hook_DestroyDevice(VkDevice device, const VkAllocationCallbacks* alloc)
 {
-    pipeline_cache_flush(1);
+    pthread_mutex_lock(&g_pipelineIo);
+    pipeline_join_locked();
+    if (device == g_device) pipeline_snapshot(1);
     pthread_rwlock_wrlock(&g_pipelineCacheRwLock);
     pthread_mutex_lock(&g_pipelineCacheLock);
     if (device == g_device && g_pipelineCache != VK_NULL_HANDLE && real_DestroyPipelineCache)
@@ -868,6 +896,7 @@ static VKAPI_ATTR void VKAPI_CALL hook_DestroyDevice(VkDevice device, const VkAl
     }
     pthread_mutex_unlock(&g_pipelineCacheLock);
     pthread_rwlock_unlock(&g_pipelineCacheRwLock);
+    pthread_mutex_unlock(&g_pipelineIo);
     if (real_DestroyDevice) real_DestroyDevice(device, alloc);
 }
 
@@ -1180,7 +1209,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL hook_QueuePresent(VkQueue queue, const VkP
     }
     f_passes = f_rendering = f_draws = f_drawsIndexed = f_drawsIndirect = f_dispatches = f_pipelines = f_blits = f_copies = 0;
     f_viewportLogged = f_passLogged = 0;
-    if (g_pipelineCacheDirty) pipeline_cache_flush(0);
+    if (g_pipelineCacheDirty) pipeline_cache_schedule();
     return r;
 }
 
@@ -1249,6 +1278,31 @@ static VKAPI_ATTR void VKAPI_CALL hook_CmdSetScissor(VkCommandBuffer cb, uint32_
     real_CmdSetScissor(cb, first, count, s);
 }
 
+// Graphics and compute share one disk snapshot. A caller-owned pipeline cache
+// changes our cache only when the driver actually merges it successfully.
+static void pipeline_cache_updated(VkDevice device, VkPipelineCache cache, int usedGlobalCache)
+{
+    if (!g_pipelineCacheEnabled) return;
+    int changed = usedGlobalCache;
+    if (cache != VK_NULL_HANDLE && real_MergePipelineCaches)
+    {
+        pthread_rwlock_wrlock(&g_pipelineCacheRwLock);
+        if (device == g_device && g_pipelineCache != VK_NULL_HANDLE && cache != g_pipelineCache)
+            changed = real_MergePipelineCaches(device, g_pipelineCache, 1, &cache) == VK_SUCCESS;
+        pthread_rwlock_unlock(&g_pipelineCacheRwLock);
+    }
+    if (!changed) return;
+
+    pthread_mutex_lock(&g_pipelineCacheLock);
+    // Without a destination, dirty would otherwise schedule an empty job on every present.
+    if (device == g_device && g_pipelineCachePath[0])
+    {
+        g_pipelineCacheDirtySinceMs = pc_monotonic_ms();
+        g_pipelineCacheDirty = 1;
+    }
+    pthread_mutex_unlock(&g_pipelineCacheLock);
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL hook_CreateGraphicsPipelines(VkDevice device, VkPipelineCache cache, uint32_t count, const VkGraphicsPipelineCreateInfo* infos, const VkAllocationCallbacks* alloc, VkPipeline* out)
 {
     // The engine's own structures, changed for the call and put back after it (the depth format above).
@@ -1302,25 +1356,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL hook_CreateGraphicsPipelines(VkDevice devi
         changed[i]->depthAttachmentFormat = was[i][0];
         changed[i]->stencilAttachmentFormat = was[i][1];
     }
-    if (r == VK_SUCCESS && g_pipelineCacheEnabled)
-    {
-        if (cache != VK_NULL_HANDLE && real_MergePipelineCaches)
-        {
-            pthread_rwlock_wrlock(&g_pipelineCacheRwLock);
-            if (g_pipelineCache != VK_NULL_HANDLE && cache != g_pipelineCache)
-            {
-                real_MergePipelineCaches(device, g_pipelineCache, 1, &cache);
-            }
-            pthread_rwlock_unlock(&g_pipelineCacheRwLock);
-        }
-        if (usedGlobalCache || cache != VK_NULL_HANDLE)
-        {
-            pthread_mutex_lock(&g_pipelineCacheLock);
-            g_pipelineCacheDirty = 1;
-            g_pipelineCacheDirtySinceMs = pc_monotonic_ms();
-            pthread_mutex_unlock(&g_pipelineCacheLock);
-        }
-    }
+    if (r == VK_SUCCESS) pipeline_cache_updated(device, cache, usedGlobalCache);
     g_pipelinesCreated += count;
     if (r != VK_SUCCESS) { g_pipelineFailures++; LOGW("vulkan: vkCreateGraphicsPipelines (%u): %s", count, result_name(r)); }
     return r;
@@ -1355,25 +1391,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL hook_CreateComputePipelines(VkDevice devic
     {
         r = real_CreateComputePipelines(device, cache, count, infos, alloc, out);
     }
-    if (r == VK_SUCCESS && g_pipelineCacheEnabled)
-    {
-        if (cache != VK_NULL_HANDLE && real_MergePipelineCaches)
-        {
-            pthread_rwlock_wrlock(&g_pipelineCacheRwLock);
-            if (g_pipelineCache != VK_NULL_HANDLE && cache != g_pipelineCache)
-            {
-                real_MergePipelineCaches(device, g_pipelineCache, 1, &cache);
-            }
-            pthread_rwlock_unlock(&g_pipelineCacheRwLock);
-        }
-        if (usedGlobalCache || cache != VK_NULL_HANDLE)
-        {
-            pthread_mutex_lock(&g_pipelineCacheLock);
-            g_pipelineCacheDirty = 1;
-            g_pipelineCacheDirtySinceMs = pc_monotonic_ms();
-            pthread_mutex_unlock(&g_pipelineCacheLock);
-        }
-    }
+    if (r == VK_SUCCESS) pipeline_cache_updated(device, cache, usedGlobalCache);
     g_computePipelinesCreated += count;
     if (r != VK_SUCCESS) { g_pipelineFailures++; LOGW("vulkan: vkCreateComputePipelines (%u): %s", count, result_name(r)); }
     return r;
@@ -1447,11 +1465,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL hook_AllocateMemory(VkDevice device, const
         pthread_mutex_lock(&g_memoryLock);
         if (g_memoryCount < MAX_MEMORY)
         {
-            Memory* m = &g_memory[g_memoryCount++];
-            memset(m, 0, sizeof *m);
-            m->memory = *out;
-            m->type = info->memoryTypeIndex;
-            m->size = info->allocationSize;
+            // An unmapped allocation cannot change the current range list.
+            g_memory[g_memoryCount++] = (Memory){ .memory = *out };
         }
         else
         {
@@ -1468,7 +1483,13 @@ static VKAPI_ATTR void VKAPI_CALL hook_FreeMemory(VkDevice device, VkDeviceMemor
     {
         pthread_mutex_lock(&g_memoryLock);
         Memory* m = find_memory_locked(memory);
-        if (m) *m = g_memory[--g_memoryCount];
+        if (m) {
+            Memory* last = &g_memory[--g_memoryCount];
+            // Moving a mapped tail into a hole also changes the iteration order.
+            if (m->mapped) --g_mappedCount;
+            if (m->mapped || last->mapped) g_rangeState = RANGES_CHANGED;
+            *m = *last;
+        }
         pthread_mutex_unlock(&g_memoryLock);
     }
     if (opt_memlog && memory) memlog_remove(memory);
@@ -1482,7 +1503,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL hook_MapMemory(VkDevice device, VkDeviceMe
     {
         pthread_mutex_lock(&g_memoryLock);
         Memory* m = find_memory_locked(memory);
-        if (m) { m->mapped = 1; m->mapOffset = offset; m->mapSize = size; }
+        if (m) {
+            if (!m->mapped) ++g_mappedCount;
+            m->mapped = 1;
+            m->mapOffset = offset;
+            g_rangeState = RANGES_CHANGED;
+        }
         pthread_mutex_unlock(&g_memoryLock);
     }
     return r;
@@ -1494,34 +1520,77 @@ static VKAPI_ATTR void VKAPI_CALL hook_UnmapMemory(VkDevice device, VkDeviceMemo
     {
         pthread_mutex_lock(&g_memoryLock);
         Memory* m = find_memory_locked(memory);
-        if (m) m->mapped = 0;
+        if (m && m->mapped) {
+            --g_mappedCount;
+            m->mapped = 0;
+            g_rangeState = RANGES_CHANGED;
+        }
         pthread_mutex_unlock(&g_memoryLock);
     }
     real_UnmapMemory(device, memory);
 }
 
-// Flushes (or invalidates) every mapping of non-coherent memory, whole mapped range.
+// Preserve the original allocation order and batch limit, including after
+// swap-removal. Report the first overflow without logging on every submit.
+static uint32_t collect_mapped_ranges_locked(VkMappedMemoryRange* ranges)
+{
+    static int warned;
+    if (g_mappedCount > MAX_SYNC_RANGES && !warned) {
+        warned = 1;
+        LOGW("vulkan: %u non-coherent mappings; sync limited to first %u",
+             g_mappedCount, (unsigned)MAX_SYNC_RANGES);
+    }
+    const uint32_t limit = g_mappedCount < MAX_SYNC_RANGES ? g_mappedCount : MAX_SYNC_RANGES;
+    uint32_t n = 0;
+    for (int i = 0; i < g_memoryCount && n < limit; ++i) {
+        const Memory* m = &g_memory[i];
+        if (!m->mapped) continue;
+        ranges[n++] = (VkMappedMemoryRange){
+            .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            .memory = m->memory,
+            .offset = m->mapOffset,
+            .size = VK_WHOLE_SIZE
+        };
+    }
+    return n;
+}
+
+// A one-off mapping goes directly to the caller. Only cache a list when it
+// survives a second sync, avoiding an extra copy for transient upload buffers.
+static uint32_t snapshot_mapped_locked(VkMappedMemoryRange* ranges)
+{
+    if (g_rangeState == RANGES_CACHED) {
+        if (g_mappedRangeCount)
+            memcpy(ranges, g_mappedRanges, g_mappedRangeCount * sizeof *ranges);
+        return g_mappedRangeCount;
+    }
+    uint32_t n = collect_mapped_ranges_locked(ranges);
+    if (g_rangeState == RANGES_SEEN) {
+        if (n) memcpy(g_mappedRanges, ranges, n * sizeof *ranges);
+        g_mappedRangeCount = n;
+        g_rangeState = RANGES_CACHED;
+    } else {
+        g_rangeState = RANGES_SEEN;
+    }
+    return n;
+}
+
 static void sync_mapped(int invalidate)
 {
     if (!opt_flush || !g_device) return;
-    VkMappedMemoryRange ranges[256];
-    uint32_t n = 0;
+    VkMappedMemoryRange ranges[MAX_SYNC_RANGES];
     pthread_mutex_lock(&g_memoryLock);
-    for (int i = 0; i < g_memoryCount && n < 256; i++)
-    {
-        Memory* m = &g_memory[i];
-        if (!m->mapped) continue;
-        VkMappedMemoryRange* r = &ranges[n++];
-        memset(r, 0, sizeof *r);
-        r->sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
-        r->memory = m->memory;
-        r->offset = m->mapOffset;
-        r->size = VK_WHOLE_SIZE;
-    }
+    // Use a private snapshot so another queue can rebuild while the driver runs.
+    const uint32_t n = snapshot_mapped_locked(ranges);
     pthread_mutex_unlock(&g_memoryLock);
     if (n == 0) return;
-    if (invalidate) { if (real_InvalidateMappedMemoryRanges) real_InvalidateMappedMemoryRanges(g_device, n, ranges); }
-    else { if (real_FlushMappedMemoryRanges) real_FlushMappedMemoryRanges(g_device, n, ranges); g_flushes++; g_flushedRanges += n; }
+    if (invalidate) {
+        if (real_InvalidateMappedMemoryRanges) real_InvalidateMappedMemoryRanges(g_device, n, ranges);
+    } else {
+        if (real_FlushMappedMemoryRanges) real_FlushMappedMemoryRanges(g_device, n, ranges);
+        g_flushes++;
+        g_flushedRanges += n;
+    }
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL hook_QueueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo* submits, VkFence fence)
@@ -1752,6 +1821,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL hook_CreateDevice(VkPhysicalDevice pd, con
     VkResult r = real_CreateDevice(pd, info, alloc, out);
     if (r == VK_SUCCESS)
     {
+        pthread_mutex_lock(&g_pipelineIo);
+        pipeline_join_locked();
         g_device = *out;
         if (g_gdpa)
         {
@@ -1768,6 +1839,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL hook_CreateDevice(VkPhysicalDevice pd, con
              g_barriers ? "every command buffer opens with a full barrier" : "command buffers as the engine records them");
         choose_depth_format(pd);
         pipeline_cache_init(g_device, &props);
+        pthread_mutex_unlock(&g_pipelineIo);
     }
     char ext[2048] = "";
     for (uint32_t i = 0; i < info->enabledExtensionCount && strlen(ext) < 1900; i++)

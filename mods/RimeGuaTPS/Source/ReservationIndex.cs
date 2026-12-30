@@ -13,7 +13,7 @@ namespace RimeGuaTPS
         internal static readonly bool Arm = RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
         internal static int Threshold, Delay, Batch, Words;
         static bool automatic;
-        internal static long Builds, Deferred, Interrupted, Indexed;
+        internal static long Builds, Deferred, Interrupted, Indexed, PartialSkips, PrefixEntriesSkipped;
         internal static void Configure(Options options, bool arm)
         {
             automatic = !options.conservative && !options.large;
@@ -53,7 +53,7 @@ namespace RimeGuaTPS
             if (stamp != version || count != list.Count) {
                 if (cursor > 0) {
                     if (!complete) Interrupted++;
-                    bool poor=!complete || misses<4;
+                    bool poor=misses<4;
                     penalty=poor ? Math.Min(32,penalty+8) : Math.Max(0,penalty-8);
                     // Only this map backs off. Repeated invalidations during the rest
                     // period cannot prolong it; a stable burst ends it early.
@@ -75,7 +75,7 @@ namespace RimeGuaTPS
                 }
                 if (queries < Delay + penalty) { Deferred++; return false; }
                 int available = MobileBudget.Take(Math.Min(count - cursor, Batch));
-                if (available == 0) { Deferred++; return false; }
+                if (available == 0) { Deferred++; return PartialAbsent(list, target); }
                 long start=MobileBudget.StartBatch();
                 if(cursor==0) {
                     // Grow once per map. Reuse the larger array if the colony shrinks.
@@ -93,13 +93,38 @@ namespace RimeGuaTPS
                     bits[(h >> 6) & (uint)(bits.Length - 1)] |= (1UL << (int)(h & 63)) | (1UL << (int)(h >> 26));
                 }
                 MobileBudget.FinishBatch(start);
-                if (cursor < count) { Deferred++; return false; }
+                if (cursor < count) { Deferred++; return PartialAbsent(list, target); }
                 complete = true;
                 Builds++;
             }
+            if (MaybePresent(target)) return false;
+            if (misses<4) misses++;
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        bool MaybePresent(LocalTargetInfo target)
+        {
             uint key = Hash(target);
-            ulong mask=(1UL << (int)(key & 63)) | (1UL << (int)(key >> 26));
-            if ((bits[(key >> 6) & (uint)(bits.Length - 1)] & mask)==mask) return false;
+            ulong mask = (1UL << (int)(key & 63)) | (1UL << (int)(key >> 26));
+            return (bits[(key >> 6) & (uint)(bits.Length - 1)] & mask) == mask;
+        }
+
+        // While waiting for next tick's build budget, only replace a full vanilla
+        // scan if the indexed prefix proves absence AND the small tail is clear.
+        // Do not advance cursor or charge the tail as indexed. Skip() also checks
+        // the List version after this method returns.
+        bool PartialAbsent(List<R> list, LocalTargetInfo target)
+        {
+            int remaining = count - cursor;
+            if (!automatic || cursor == 0 || remaining > 96 || remaining > count / 4 ||
+                MaybePresent(target)) return false;
+            for (int i = cursor; i < count; ++i) {
+                R r = list[i];
+                if (r == null || r.Target == target) return false;
+            }
+            PartialSkips++;
+            PrefixEntriesSkipped += cursor;
             if (misses<4) misses++;
             return true;
         }

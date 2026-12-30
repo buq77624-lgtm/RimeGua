@@ -9,10 +9,10 @@
 #                                  build/workshop, an empty Mods folder), unpacked on the first start (Payload.java):
 #                                  an APK for a phone they are not copied to by hand. Output build/port17-full.apk.
 #                                  Only for the owner's own devices: it holds the whole game.
-#   TEST_PACKAGE=name host/build.sh  another package name and the label "Port17 测试", to try an APK beside the
+#   TEST_PACKAGE=name host/build.sh  another package name and the label "RimeGua 测试", to try an APK beside the
 #                                  installed game (its own data folder and files provider; uninstalling it touches
 #                                  nothing else);
-#                                  TEST_LABEL=Port17 keeps the normal label (screenshots for the tester guide)
+#                                  TEST_LABEL=RimeGua keeps the normal label (screenshots for the tester guide)
 # The key is port17.keystore in the repository's root, made by the first build; its password is PORT17_KS_PASS. An
 # update installs over an installed APK only when it is signed with the same key.
 set -e
@@ -39,7 +39,7 @@ APK_NAME=port17.apk
 [ "$PAYLOAD" = 1 ] && APK_NAME=port17-full.apk
 [ "$PAYLOAD" = port ] && APK_NAME=port17-tester.apk
 
-"$CLANG" $TARGET -shared -fPIC -O2 -Wall -Wno-unused-function -I host -o "$LIB/libporthost.so" host/host.c host/android_native_app_glue.c -llog -landroid -ldl -Wl,-u,ANativeActivity_onCreate
+"$CLANG" $TARGET -shared -fPIC -O2 -Wall -Wno-unused-function -I host -Wl,-z,max-page-size=16384 -o "$LIB/libporthost.so" host/host.c host/android_native_app_glue.c -llog -landroid -ldl -Wl,-u,ANativeActivity_onCreate
 "$CLANG" $TARGET -shared -fPIC -O2 -o "$LIB/libsteam_api64.so" host/stubs/steam_api64.c
 # The same stub under the name the Steamworks.NET of the Linux and Mac builds asks for (players import those as well):
 # without any, SteamManager.InitIfNeeded quits the game right at the start.
@@ -77,11 +77,12 @@ MANIFEST=host/AndroidManifest.xml
 if [ -n "$TEST_PACKAGE" ]; then
   # The files provider's authority goes with the package (FilesProvider.authority): two apps may not have the same one,
   # and the test package would not install beside the game.
-  sed -e "s/package=\"com.local.waylith.port.custom\"/package=\"$TEST_PACKAGE\"/" -e "s/package=\"com.local.waylith.port\"/package=\"$TEST_PACKAGE\"/" -e "s/android:authorities=\"com.local.waylith.port.custom\./android:authorities=\"$TEST_PACKAGE./" -e "s/android:authorities=\"com.local.waylith.port\./android:authorities=\"$TEST_PACKAGE./" -e "s/android:label=\"Port17[^\"]*\"/android:label=\"${TEST_LABEL:-Port17 测试}\"/g" host/AndroidManifest.xml > "$OUT/AndroidManifest.test.xml"
+  sed -e "s/package=\"com.local.waylith.port.custom\"/package=\"$TEST_PACKAGE\"/" -e "s/package=\"com.local.waylith.port\"/package=\"$TEST_PACKAGE\"/" -e "s/android:authorities=\"com.local.waylith.port.custom\./android:authorities=\"$TEST_PACKAGE./" -e "s/android:authorities=\"com.local.waylith.port\./android:authorities=\"$TEST_PACKAGE./" -e "s/android:label=\"RimeGua\"/android:label=\"${TEST_LABEL:-RimeGua 测试}\"/g" host/AndroidManifest.xml > "$OUT/AndroidManifest.test.xml"
   MANIFEST="$OUT/AndroidManifest.test.xml"
   APK_NAME="${APK_NAME%.apk}-test.apk"
 fi
-"$BT/aapt2.exe" link -o "$OUT/unsigned.apk" --manifest "$MANIFEST" -I "$SDK/platforms/android-34/android.jar" --min-sdk-version 26 --target-sdk-version 34
+"$BT/aapt2.exe" compile --dir host/res --no-crunch -o "$OUT/launcher-res.zip"
+"$BT/aapt2.exe" link -o "$OUT/unsigned.apk" --manifest "$MANIFEST" "$OUT/launcher-res.zip" -I "$SDK/platforms/android-34/android.jar" --min-sdk-version 26 --target-sdk-version 34
 (cd "$OUT/apk" && "$JDK/bin/jar.exe" uf ../unsigned.apk lib classes.dex)
 # The notices, in every APK: host/licenses/NOTICE.txt (the notice RimWorld's EULA asks of mods, the open source parts and
 # their licenses) and the license texts; the tester's import dialog shows them (MainActivity.showNotices).
@@ -155,11 +156,11 @@ if [ "$PAYLOAD" = port ]; then
   cp build/setup/PortSetup.dll build/setup/Mono.Cecil.dll build/setup/Mono.Cecil.Rocks.dll "$P/setup/"
   [ -f build/setup/PortModPrep.dll ] && cp build/setup/PortModPrep.dll "$P/setup/"
   ls build/forwarders | sed 's/\.dll$//' > "$P/setup/forwarders.txt"
-  printf "%s\n%s\n" "$(cat build/setup/PortSetup.dll build/game/PortHooks.dll | md5sum | cut -c1-16)" "$(head -1 build/game/Version.txt | cut -d' ' -f1)" > "$P/setup/version.txt"
+  need build/PortMobile.version "the compiled game target" "run mobile/build.sh first"
+  printf "%s\n%s\n" "$(cat build/setup/PortSetup.dll build/game/PortHooks.dll | md5sum | cut -c1-16)" "$(cat build/PortMobile.version)" > "$P/setup/version.txt"
   BYTES=$(du -sb "$P" | cut -f1)
   printf "%s\n%s\n" "port $(date +%Y%m%d-%H%M%S)" "$BYTES" > "$OUT/apk/assets/payload.txt"
-  # The same rules line and game version as an asset of its own: ReimportActivity reads it from the installed APK (the
-  # unpacked setup/version.txt is the previous APK's until the game has been started once).
+  # The launcher reads the compiled target before unpacking the payload.
   cp "$P/setup/version.txt" "$OUT/apk/assets/version.txt"
   (cd "$P" && "$JDK/bin/jar.exe" cfM ../apk/assets/payload.zip runtime game setup)
   ls -la "$OUT/apk/assets/payload.zip" | awk -v b="$BYTES" '{print "payload.zip", $5, "bytes (" b " unpacked)"}'

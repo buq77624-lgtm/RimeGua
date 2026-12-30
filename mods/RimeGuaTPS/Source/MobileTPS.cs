@@ -9,7 +9,7 @@ using Verse;
 using Verse.AI;
 using R = Verse.AI.ReservationManager.Reservation;
 
-[assembly: AssemblyVersion("2.0.3.0")]
+[assembly: AssemblyVersion("2.0.4.0")]
 
 namespace RimeGuaTPS
 {
@@ -119,7 +119,7 @@ namespace RimeGuaTPS
                 ready = CountActive() > 0;
                 state = ready ? "已接入" : "没有可用的工作优化，请到「更多」检查冲突。";
                 Log.Message("[RimeGuaTPS] installed=" + CountActive() + " arch=" + RuntimeInformation.ProcessArchitecture
-                    + " threshold=" + Index.Threshold + " version=2.0.3 extended=" + loadedExtended);
+                    + " threshold=" + Index.Threshold + " version=2.0.4 extended=" + loadedExtended);
             } catch (Exception e) { Disable(e); }
         }
 

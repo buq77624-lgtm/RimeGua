@@ -56,6 +56,7 @@ namespace PortModPrep
 					return 3;
 				}
 				MethodInfo isPreparedFn = modPrepType.GetMethod("IsPrepared", BindingFlags.Public | BindingFlags.Static);
+				MethodInfo inventoryFn = modPrepType.GetMethod("PreparedInventory", BindingFlags.Public | BindingFlags.Static);
 				MethodInfo prepareFn = hostType.GetMethod("Prepare", BindingFlags.Public | BindingFlags.Static);
 				MethodInfo releaseFn = hostType.GetMethod("Release", BindingFlags.Public | BindingFlags.Static);
 				FieldInfo stampField = modPrepType.GetField("StampName", BindingFlags.Public | BindingFlags.Static);
@@ -67,11 +68,13 @@ namespace PortModPrep
 					return 4;
 				}
 
-				List<string> targetDirs = CollectTargetModDirs(ext, modsDir, mode);
+				var sw = Stopwatch.StartNew();
+				var targetDirs = CollectTargetModDirs(ext, modsDir, mode, cancelPath);
+				long scanMs = sw.ElapsedMilliseconds;
+				long lastProgressMs = scanMs;
 				bool tightHeap = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DOTNET_GCHeapHardLimit"));
 				int gcEveryMods = tightHeap ? 4 : 12;
 				long gcEveryDllBytes = tightHeap ? (8L << 20) : (24L << 20);
-				var sw = Stopwatch.StartNew();
 				int total = targetDirs.Count;
 				int prepped = 0, skipped = 0, failed = 0, incompatible = 0;
                 var failures = new List<string>();
@@ -85,11 +88,13 @@ namespace PortModPrep
 						WriteText(resultPath, $"ok\n已中止离线预编译：已完成 {prepped} 个，命中缓存 {skipped} 个，耗时 {sw.Elapsed.TotalSeconds:F1} 秒。");
 						return 0;
 					}
-					string dir = targetDirs[i];
+					var target = targetDirs[i];
+					string dir = target.Root;
 					string folderName = Path.GetFileName(dir);
 					try
 					{
-						string pid = NormalizePkgId(ReadPackageId(dir));
+						if (target.ScanFailure != null) throw new IOException("无法读取模组目录", target.ScanFailure);
+						string pid = target.Id;
 						if (pid == "zetrith.prepatcher" || pid == "prepatcher")
 						{
 							incompatible++;
@@ -101,7 +106,9 @@ namespace PortModPrep
 							string st = Path.Combine(dir, stampName);
 							if (File.Exists(st)) File.Delete(st);
 						}
-						bool already = !force && (bool)isPreparedFn.Invoke(null, new object[] { dir });
+						bool already = !force && (inventoryFn != null
+							? (bool)inventoryFn.Invoke(null, new object[] { dir, target.Files })
+							: (bool)isPreparedFn.Invoke(null, new object[] { dir }));
 						if (already)
 						{
 							skipped++;
@@ -109,7 +116,8 @@ namespace PortModPrep
 						else
 						{
 							WriteText(progressPath, $"{i}/{total}|正在预编译：{folderName}|{prepped}|{skipped}|{sw.ElapsedMilliseconds}");
-							long modDllBytes = VisitAssemblies(dir,0,false);
+							long modDllBytes = 0;
+							foreach (string file in target.Files) modDllBytes += new FileInfo(file).Length;
 							Action<string> logger = line => Console.WriteLine("[modprep] " + line);
 							object report = prepareFn.Invoke(null, new object[] { dir, logger });
                             var problems = report?.GetType().GetMethod("ProblemsThatMatter")?.Invoke(report, new object[] { new Version(1, 7) }) as List<string>;
@@ -141,14 +149,16 @@ namespace PortModPrep
 							ReleaseAndTrim(releaseFn, aggressive: true);
 						}
 					}
-					if ((i + 1) % 3 == 0 || i + 1 == total)
+					if (sw.ElapsedMilliseconds - lastProgressMs >= 250 || i + 1 == total)
 					{
+						lastProgressMs = sw.ElapsedMilliseconds;
 						WriteText(progressPath, $"{i + 1}/{total}|已处理：{folderName}|{prepped}|{skipped}|{sw.ElapsedMilliseconds}");
 					}
 				}
 
-				ReleaseAndTrim(releaseFn, aggressive: false);
+				if (prepped + failed > 0) ReleaseAndTrim(releaseFn, aggressive: false);
 
+				Console.WriteLine($"[modprep] inventory={scanMs}ms total={sw.ElapsedMilliseconds}ms mods={total} cached={skipped} prepared={prepped} failed={failed}");
 				var sb = new StringBuilder();
 				sb.Append(failed > 0 || incompatible > 0 ? "partial\n" : "ok\n")
                     .Append(mode == "all" ? "全部模组" : "已启用模组")
@@ -161,6 +171,11 @@ namespace PortModPrep
 				WriteText(resultPath, sb.ToString());
 				return 0;
 			}
+			catch (OperationCanceledException)
+			{
+				WriteText(resultPath, "ok\n已中止离线预编译。");
+				return 0;
+			}
 			catch (Exception e)
 			{
 				Console.Error.WriteLine("[modprep] fatal: " + e);
@@ -169,9 +184,17 @@ namespace PortModPrep
 			}
 		}
 
-		private static List<string> CollectTargetModDirs(string ext, string modsDir, string mode)
+		private sealed class Target
 		{
-			var result = new List<string>();
+			internal string Root;
+			internal string Id;
+			internal Exception ScanFailure;
+			internal readonly List<string> Files = new List<string>();
+		}
+
+		private static List<Target> CollectTargetModDirs(string ext, string modsDir, string mode, string cancelPath)
+		{
+			var result = new List<Target>();
 			if (!Directory.Exists(modsDir)) return result;
 
 			HashSet<string> activeIds = null;
@@ -187,14 +210,24 @@ namespace PortModPrep
 				string name = Path.GetFileName(dir);
 				if (string.IsNullOrEmpty(name) || name.StartsWith(".")) continue;
 
-				if (activeIds != null && activeIds.Count > 0)
+				if (File.Exists(cancelPath)) throw new OperationCanceledException();
+				var target = new Target { Root = dir };
+				if (activeIds != null)
 				{
-					string pid = NormalizePkgId(ReadPackageId(dir));
-					if (string.IsNullOrEmpty(pid) || !activeIds.Contains(pid)) continue;
+					target.Id = NormalizePkgId(ReadPackageId(dir));
+					if (!activeIds.Contains(target.Id)) continue;
 				}
-				if (VisitAssemblies(dir,0,true)>0) result.Add(dir);
+				try { VisitAssemblies(dir, 0, target.Files); }
+				catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+				{
+					// One unreadable mod must not prevent all other mods from preparing.
+					target.ScanFailure = ex;
+				}
+				if (target.ScanFailure == null && target.Files.Count == 0) continue;
+				target.Id ??= NormalizePkgId(ReadPackageId(dir));
+				result.Add(target);
 			}
-			result.Sort(StringComparer.OrdinalIgnoreCase);
+			result.Sort((a,b) => StringComparer.OrdinalIgnoreCase.Compare(a.Root, b.Root));
 			return result;
 		}
 
@@ -255,24 +288,22 @@ namespace PortModPrep
             path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
             path.EndsWith(".rimunity", StringComparison.OrdinalIgnoreCase);
 
-        private static long VisitAssemblies(string folder, int depth, bool first)
+        // Directory and assembly discovery share one enumeration. Never descend into
+        // texture trees or RimUnity's private runtime.
+        private static void VisitAssemblies(string folder, int depth, List<string> files)
         {
-            if (depth>6) return 0;
-            long bytes=0;
-            foreach (string file in Directory.EnumerateFiles(folder)) {
-                if (!IsModAssembly(file)) continue;
-                if (first) return 1;
-                bytes+=new FileInfo(file).Length;
-            }
-            foreach (string sub in Directory.EnumerateDirectories(folder)) {
-                string n=Path.GetFileName(sub).ToLowerInvariant();
+            if (depth > 6) return;
+            foreach (FileSystemInfo entry in new DirectoryInfo(folder).EnumerateFileSystemInfos()) {
+                if (entry is FileInfo) {
+                    if (!entry.Name.StartsWith(".") && IsModAssembly(entry.Name)) files.Add(entry.FullName);
+                    continue;
+                }
+                string n = entry.Name.ToLowerInvariant();
                 if (n.StartsWith(".") || n=="textures" || n=="languages" || n=="sounds" ||
                     n=="defs" || n=="patches" || n=="source" || n=="about" ||
-                    (n=="rimunityruntime" && File.Exists(Path.Combine(sub,"runtime.json")))) continue;
-                bytes+=VisitAssemblies(sub,depth+1,first);
-                if(first && bytes>0) return 1;
+                    (n=="rimunityruntime" && File.Exists(Path.Combine(entry.FullName,"runtime.json")))) continue;
+                VisitAssemblies(entry.FullName, depth+1, files);
             }
-            return bytes;
         }
 
 		private static void ReleaseAndTrim(MethodInfo releaseFn, bool aggressive)

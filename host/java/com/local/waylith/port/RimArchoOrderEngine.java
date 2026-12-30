@@ -132,10 +132,27 @@ final class RimArchoOrderEngine
         if (KIND_COMMUNITY.equals(kind)) g.communityEdgesUsed++;
     }
 
-    private static GraphState buildGraph(Context c, List<String> activeIds, List<LauncherBackend.ModInspectItem> modIndex, boolean trackMissingDeps)
+    // A direct match wins. Sorting and diagnosis must use the same active substitute.
+    private static Integer dependencyIndex(LauncherBackend.ModInspectItem owner, String depNorm,
+                                           Map<String, Integer> active)
+    {
+        Integer direct = active.get(depNorm);
+        if (direct != null) return direct;
+        List<String> alternatives = owner.depAlternatives.get(depNorm);
+        if (alternatives == null) return null;
+        for (String alt : alternatives)
+        {
+            Integer index = active.get(LauncherBackend.normalizePkgId(alt));
+            if (index != null) return index;
+        }
+        return null;
+    }
+
+    private static GraphState buildGraph(Context c, List<String> activeIds,
+                                         Map<String, LauncherBackend.ModInspectItem> lookup)
     {
         GraphState g = new GraphState();
-        g.lookupMap = LauncherBackend.buildModLookupMap(modIndex);
+        g.lookupMap = lookup;
         g.rules = (c != null) ? RimArchoRules.get(c) : new RimArchoRules.RulesBundle();
         if (activeIds == null) return g;
 
@@ -218,23 +235,7 @@ final class RimArchoOrderEngine
             {
                 String depNorm = LauncherBackend.normalizePkgId(dep);
                 if (depNorm.isEmpty()) continue;
-                Integer target = g.normToIdx.get(depNorm);
-                if (target == null)
-                {
-                    List<String> alts = m.depAlternatives.get(depNorm);
-                    if (alts != null)
-                    {
-                        for (String alt : alts)
-                        {
-                            Integer altIdx = g.normToIdx.get(LauncherBackend.normalizePkgId(alt));
-                            if (altIdx != null)
-                            {
-                                target = altIdx;
-                                break;
-                            }
-                        }
-                    }
-                }
+                Integer target = dependencyIndex(m, depNorm, g.normToIdx);
                 if (target != null)
                 {
                     addEdge(g, target, i, KIND_DEPENDENCY, "modDependencies", g.norms.get(target), i);
@@ -745,7 +746,7 @@ final class RimArchoOrderEngine
         LauncherBackend.AutoSortResult res = new LauncherBackend.AutoSortResult();
         if (activeIds == null || activeIds.isEmpty()) return res;
 
-        GraphState g = buildGraph(c, activeIds, modIndex, false);
+        GraphState g = buildGraph(c, activeIds, LauncherBackend.buildModLookupMap(modIndex));
         res.removedDuplicates = g.removedDuplicates;
         res.communityEdgesUsed = g.communityEdgesUsed;
 
@@ -806,27 +807,9 @@ final class RimArchoOrderEngine
             {
                 String depNorm = LauncherBackend.normalizePkgId(dep);
                 if (depNorm.isEmpty()) continue;
-                Integer dp = activePos.get(depNorm);
-                if (dp == null)
+                if (dependencyIndex(m, depNorm, activePos) == null)
                 {
-                    // Check alternativePackageIds stand-in before reporting missing dependency!
-                    List<String> alts = m.depAlternatives.get(depNorm);
-                    boolean standInActive = false;
-                    if (alts != null)
-                    {
-                        for (String alt : alts)
-                        {
-                            if (activePos.containsKey(LauncherBackend.normalizePkgId(alt)))
-                            {
-                                standInActive = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (!standInActive)
-                    {
-                        addIssue(diag, 2, norm, nm, "缺少前置：" + displayNameFromMap(map, depNorm), curPos, -1, -1);
-                    }
+                    addIssue(diag, 2, norm, nm, "缺少前置：" + displayNameFromMap(map, depNorm), curPos, -1, -1);
                 }
             }
             for (String inc : m.incompatibleWith)
@@ -856,7 +839,7 @@ final class RimArchoOrderEngine
 
         // 2. Broken graph edges graded by RimArcho log-corpus constraint strength (Strong vs Weak/Harmless)
         // Compute the exact target order slots so every suggestion tells the user both the reference rank and recommended target rank.
-        GraphState g = buildGraph(c, activeIds, modIndex, false);
+        GraphState g = buildGraph(c, activeIds, map);
         SccResult scc = dropOfficialFirst(g, g.norms.size());
         int[] suggestedSlot1Based = new int[g.norms.size()];
         if (!g.norms.isEmpty())

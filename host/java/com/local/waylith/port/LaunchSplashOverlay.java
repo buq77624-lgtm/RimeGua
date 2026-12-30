@@ -642,7 +642,7 @@ final class LaunchSplashOverlay extends View
                 monoPaint.setTextAlign(Paint.Align.CENTER);
                 monoPaint.setLetterSpacing(0.24f);
                 monoPaint.setAlpha((int) (135 * subP * masterAlpha));
-                canvas.drawText("RimWorld · Port17", builtCx, textY + 26f * density, monoPaint);
+                canvas.drawText("RimWorld · RimeGua", builtCx, textY + 26f * density, monoPaint);
             }
         }
 

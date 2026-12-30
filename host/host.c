@@ -482,10 +482,7 @@ static int needs_setup(const char* ext)
     return strcmp(want, have) != 0;
 }
 
-// A boolean method of MainActivity without arguments, called on this thread: prepareGame() (the import dialogs, copying
-// the player's game folder, and running SetupService: setup/PortSetup.dll, in a process of its own, as the runtime can
-// start only once in this one; true when the game is ready) and checkGameVersion() (a game newer than the port was made
-// for: the player is told to update the APK; true to start). False when the player left (the activity is finishing then).
+// Call a no-argument boolean MainActivity method from the runtime thread.
 static int java_activity_bool(struct android_app* app, const char* method)
 {
     JavaVM* vm = app->activity->vm;
@@ -927,11 +924,6 @@ static void* run_runtime(void* arg)
             LOGI("no game: the player left");
             return NULL;
         }
-    }
-    if (is_tester(ext) && !java_activity_bool(app, "checkGameVersion"))
-    {
-        LOGI("the game is newer than the port: the player left to update");
-        return NULL;
     }
     LOGI("libs %s", libdir);
     LOGI("runtime %s", runtime);

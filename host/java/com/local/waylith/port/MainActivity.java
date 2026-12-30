@@ -125,7 +125,7 @@ public final class MainActivity extends NativeActivity
         {
             attachColdStartSplashIfEnabled();
         }
-        // A report in Download/Port17 when the last run ended badly, and the "导出日志" shortcut on the icon.
+        // Export a report if the previous run ended abnormally.
         Diagnostics.onStart(this);
         Diagnostics.trail(this, "started" + (savedInstanceState != null ? " again by the system (the process had been ended)" : "") + (Diagnostics.activitiesNotKept(this) ? "; developer option 不保留活动 is on" : ""));
         if (Diagnostics.activitiesNotKept(this))
@@ -1312,7 +1312,7 @@ public final class MainActivity extends NativeActivity
     private volatile boolean gamePickRunning;
     /** The player chose other files over a game found in files/import (askForGame): not offered again in this process. */
     private volatile boolean placedDeclined;
-    /** Set by prepareGame while a copy is asked for after "重新导入游戏" (ReimportActivity): the dialog says how to call it off. */
+    /** Recovery for installations interrupted by older versions of the desktop shortcut. */
     private volatile boolean reimporting;
     /** While prepareGame asks for, copies or sets up the game (in this process). */
     private static volatile boolean importing;
@@ -1436,13 +1436,6 @@ public final class MainActivity extends NativeActivity
     }
 
     /**
-     * Called by the host (host.c, on its runtime thread, before the runtime starts) when this is the tester's APK and
-     * the game is not prepared (setup/version.txt differs from game/port-setup.txt). Asks for the player's own copy of
-     * the game, copies it to files/import and has SetupService (setup/PortSetup.dll) make it ready; when it was imported
-     * before and only the APK is newer, the kept assemblies are prepared again without asking. Returns true when the
-     * game is ready, false when the player chose to leave (the activity is finishing then).
-     */
-    /**
      * Called by the host (host.c, on its runtime thread) before the runtime starts: whether the runtime writes its list of
      * compiled methods this run (Diagnostics.methodMapWanted: for some days after a native crash).
      */
@@ -1451,97 +1444,13 @@ public final class MainActivity extends NativeActivity
         return Diagnostics.methodMapWanted(this);
     }
 
-    /**
-     * Called by the host (host.c, on its runtime thread) before every start of the tester's APK, once the game is ready:
-     * a game newer than the one the port was made for (the second word of setup/version.txt) may not start at all (a
-     * tester, 2026-10-27: the port of 10-25, built for 1.7.4985, on 1.7.4990, whose engine had moved a type the port
-     * uses: a crash at once, with nothing that said why). The player is told to update the APK, and may start anyway;
-     * that is remembered for the pair of versions. False when the player chose to leave (the activity is finishing).
-     */
-    public boolean checkGameVersion()
-    {
-        File ext = getExternalFilesDir(null);
-        String[] rules = readText(new File(ext, "setup/version.txt")).trim().split("\\s+");
-        final String builtFor = rules.length > 1 ? rules[1] : "";
-        String[] game = readText(new File(ext, "game/Version.txt")).trim().split("\\s+");
-        final String version = game.length > 0 ? game[0] : "";
-        if (!(buildOf(version) > buildOf(builtFor) && buildOf(builtFor) > 0))
-        {
-            return true;
-        }
-        final String key = "startAnyway:" + builtFor + ":" + version;
-        final android.content.SharedPreferences prefs = getSharedPreferences("port17", MODE_PRIVATE);
-        if (prefs.getBoolean(key, false))
-        {
-            return true;
-        }
-        Diagnostics.trail(this, "the game (" + version + ") is newer than the port's rules (" + builtFor + "): asking");
-        final LinkedBlockingQueue<Boolean> answer = new LinkedBlockingQueue<Boolean>();
-        runOnUiThread(new Runnable()
-        {
-            @Override
-            public void run()
-            {
-                new AlertDialog.Builder(MainActivity.this)
-                    .setTitle("请先更新安装包")
-                    .setMessage("你导入的游戏是 RimWorld " + version + "，这个安装包是为 " + builtFor + " 做的。游戏更新后引擎常有变化，旧安装包可能一启动就闪退。\n\n"
-                        + "请下载最新的 Port17 安装包直接覆盖安装：存档、设置和 mod 都会保留，也不用重新导入游戏。")
-                    .setCancelable(false)
-                    .setPositiveButton("退出", new DialogInterface.OnClickListener()
-                    {
-                        public void onClick(DialogInterface dialog, int which)
-                        {
-                            answer.offer(false);
-                        }
-                    })
-                    .setNegativeButton("仍然启动", new DialogInterface.OnClickListener()
-                    {
-                        public void onClick(DialogInterface dialog, int which)
-                        {
-                            prefs.edit().putBoolean(key, true).apply();
-                            answer.offer(true);
-                        }
-                    })
-                    .show();
-            }
-        });
-        try
-        {
-            if (answer.take())
-            {
-                Diagnostics.trail(this, "started anyway on a newer game");
-                return true;
-            }
-        }
-        catch (InterruptedException ignored)
-        {
-        }
-        Diagnostics.trail(this, "the player left to update the APK");
-        finish();
-        return false;
-    }
-
-    /** 4990 of "1.7.4990" (the third number), 0 when there is none. */
-    static int buildOf(String version)
-    {
-        String[] parts = version.split("\\.");
-        try
-        {
-            return parts.length >= 3 ? Integer.parseInt(parts[2].replaceAll("[^0-9].*$", "")) : 0;
-        }
-        catch (NumberFormatException e)
-        {
-            return 0;
-        }
-    }
-
+    /** JNI fallback for a missing game or changed setup rules. Normal imports run in LauncherActivity. */
     public boolean prepareGame()
     {
         if (!launchAllowed) return false;
         File ext = getExternalFilesDir(null);
         String[] kept = new File(ext, "setup/original").list();
-        // "重新导入游戏" (ReimportActivity) put game/port-setup.txt aside: asked for a copy even though one was imported.
-        final File aside = new File(ext, ReimportActivity.ASIDE);
+        final File aside = new File(ext, "game/port-setup.reimport.txt");
         boolean reimport = reimporting = aside.exists();
         // Imported before: a setup finished once (game/port-setup.txt, from older rules). A setup cut off half way leaves the
         // game's data moved and some assemblies kept but no port-setup.txt; preparing those again failed on what was
@@ -1718,7 +1627,7 @@ public final class MainActivity extends NativeActivity
                         + "3. 点下面的按钮选择它。\n\n"
                         + "需要约 3 GB 空闲空间，复制和处理需要一两分钟。\n\n"
                         + "如果文件选择器打不开，或者一选就退出：用数据线把手机连到电脑，把整个游戏文件夹复制到手机存储的 Android/data/" + getPackageName()
-                        + "/files/import 文件夹里（没有 import 就新建一个），再打开 Port17。";
+                        + "/files/import 文件夹里（没有 import 就新建一个），再打开 RimeGua。";
                     if (reimporting)
                     {
                         text = "重新导入游戏：存档、设置和 mod 都会保留，只替换游戏本体。不想换了就点“退出”，下次打开照常用原来的游戏"
@@ -2175,7 +2084,7 @@ public final class MainActivity extends NativeActivity
             }
             if (!step.isEmpty())
             {
-                updateBusy("正在处理游戏文件：" + step + "\n\n请停留在这个界面，不要切出去或划掉本应用（会中断处理）。" + (stalledNoted ? "\n\n这一步比平常久了很多。如果再过几分钟还没有变化，请长按桌面上的 Port17 图标，选“导出日志”，把日志发给我们。" : ""));
+                updateBusy("正在处理游戏文件：" + step + "\n\n请停留在这个界面，不要切出去或划掉本应用（会中断处理）。" + (stalledNoted ? "\n\n这一步比平常久了很多。如仍无进展，可在启动器中导出日志。" : ""));
             }
             // The setup process gone without a result (it crashed): given up a few seconds later.
             if (System.currentTimeMillis() - started > 5000 && !setupRunning())
