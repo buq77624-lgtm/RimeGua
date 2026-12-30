@@ -12,7 +12,7 @@ mkdir -p build/setup
 {
   echo "-nologo -target:exe -main:PortSetup.Setup -optimize+ -nullable:disable -langversion:latest -nostdlib+ -noconfig -deterministic+"
   echo "-out:build/setup/PortSetup.dll"
-  for f in System.Runtime System.Runtime.Loader System.Console System.Collections System.Linq System.Threading System.Security.Cryptography System.Reflection.Primitives System.Private.CoreLib netstandard; do echo "-r:\"$(cygpath -w "$RT/$f.dll")\""; done
+  for f in System.Runtime System.Runtime.Loader System.Console System.Collections System.Linq System.Threading System.Private.Xml System.Private.Xml.Linq System.Security.Cryptography System.Reflection.Primitives System.Private.CoreLib netstandard; do echo "-r:\"$(cygpath -w "$RT/$f.dll")\""; done
   echo "-r:\"$(cygpath -w "$CECIL/Mono.Cecil.dll")\""
   # Patch.cs uses Rocks (the CoreLib switches, 2026-10-27): without it the build failed and the APKs kept the PortSetup of
   # 10-22, without the rewrites made since (ModLister.RebuildModList through ReadableModFolders).

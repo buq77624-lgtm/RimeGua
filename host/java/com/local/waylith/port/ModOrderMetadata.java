@@ -18,13 +18,14 @@ final class ModOrderMetadata {
     private static final String BY_VERSION = "byversion";
 
     private static final class Entry {
-        String id = "", name = "";
+        String id = "", name = "", workshop = "";
         List<String> alternatives;
     }
 
     private final Map<String, List<Entry>> lists = new HashMap<>();
     final List<String> versions = new ArrayList<>();
     private String name = "", author = "", packageId = "", description = "";
+    private String workshop = "";
     private String fallback;
 
     static ModOrderMetadata parse(String raw) {
@@ -36,6 +37,7 @@ final class ModOrderMetadata {
                 if (p.getEventType() != XmlPullParser.START_TAG || p.getDepth() != 2) continue;
                 String tag = p.getName().toLowerCase(Locale.US);
                 switch (tag) {
+                    case "steamworkshopurl": data.workshop = text(p); break;
                     case "name": data.name = text(p); break;
                     case "author": data.author = text(p); break;
                     case "packageid": data.packageId = text(p); break;
@@ -112,6 +114,7 @@ final class ModOrderMetadata {
             if (p.getEventType() != XmlPullParser.START_TAG || p.getDepth() != depth + 1) continue;
             String tag = p.getName();
             if ("packageId".equalsIgnoreCase(tag)) entry.id = text(p);
+            else if ("steamWorkshopUrl".equalsIgnoreCase(tag)) entry.workshop = text(p);
             else if ("displayName".equalsIgnoreCase(tag)) entry.name = text(p);
             else if ("alternativePackageIds".equalsIgnoreCase(tag)) {
                 entry.alternatives = new ArrayList<>();
@@ -162,11 +165,14 @@ final class ModOrderMetadata {
     }
 
     void applyTo(LauncherBackend.ModInspectItem item) {
+        if (!workshop.isEmpty()) item.steamId = WorkshopCatalog.itemId(workshop);
         if (!name.isEmpty()) item.name = name;
         if (!author.isEmpty()) item.author = author;
         if (!packageId.isEmpty()) item.packageId = packageId;
         for (Entry entry : selected("moddependencies")) {
             String id = addId(item.dependencies, entry.id);
+            if (!id.isEmpty() && (!entry.name.isEmpty() || !entry.workshop.isEmpty()))
+                ModWorkshop.merge(item.dependencyHints, new ModWorkshop.Target(id, entry.name, entry.workshop));
             if (id.isEmpty() || entry.alternatives == null || entry.alternatives.isEmpty()) continue;
             List<String> alts = item.depAlternatives.get(id);
             if (alts == null) {
@@ -190,9 +196,13 @@ final class ModOrderMetadata {
         }
     }
 
-    void applyTo(LauncherBackend.ModDetailInfo info) {
+    void applyDescription(LauncherBackend.ModDetailInfo info) {
         String desc = description.replaceAll("<[^>]+>", "").trim();
         info.description = desc.length() > 900 ? desc.substring(0, 900) + "…" : desc;
+    }
+
+    void applyTo(LauncherBackend.ModDetailInfo info) {
+        applyDescription(info);
         labels("moddependencies", info.dependencies, 20);
         labels("loadafter", info.loadAfter, 16);
         labels("loadbefore", info.loadBefore, 16);

@@ -125,7 +125,26 @@ public final class RimArchoChecks {
         eq(direct, RimArchoOrderEngine.sort(null, direct, index).sortedIds);
     }
 
+    private static void workshopHints() {
+        String link = "https://steamcommunity.com/sharedfiles/filedetails/?id=";
+        ModInspectItem m = item(xml("<steamWorkshopUrl>" + link + "2012345678</steamWorkshopUrl>"
+                + "<modDependencies><li><packageId>old.dep</packageId></li></modDependencies>"
+                + "<modDependenciesByVersion><v1.7><li><packageId>Test.Main</packageId>"
+                + "<displayName>Selected</displayName><steamWorkshopUrl>" + link + "2009463077</steamWorkshopUrl>"
+                + "<alternativePackageIds><li>Test.Alt</li></alternativePackageIds>"
+                + "</li></v1.7></modDependenciesByVersion>"));
+        eq("2012345678", ModWorkshop.mod(m).query());
+        java.util.Map<String, ModInspectItem> local = LauncherBackend.buildModLookupMap(Arrays.asList(m));
+        List<ModWorkshop.Target> missing = ModWorkshop.missingForMod(m, local);
+        eq(1, missing.size());
+        eq("Selected", missing.get(0).label());
+        eq("2009463077", missing.get(0).query());
+        local.put("test.alt", stub("test.alt"));
+        eq(0, ModWorkshop.missingForMod(m, local).size());
+    }
+
     public static void main(String[] args) {
+        workshopHints();
         explicitEmpty();
         fallback();
         currentConflict();

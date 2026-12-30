@@ -27,10 +27,10 @@ final class DockTabs {
         size = portrait || phoneLand ? 12f : narrow ? 12.5f : 13.5f;
         gap = narrow ? 2 : 4;
         if (portrait || phoneLand || narrow) {
-            String home = !portrait && phoneLand ? "游玩" : "主页";
-            labels = new String[]{home, "存档", "模组", "工坊", "AI", "目录"};
+            String home = "首页";
+            labels = new String[]{home, "存档", "模组", "工坊", "翻译", "文件"};
         } else {
-            labels = new String[]{"开始游玩", "版本与存档", "模组管理", "工坊下载", "AI 工具", "目录管理"};
+            labels = new String[]{"首页", "版本与存档", "模组管理", "工坊下载", "翻译排错", "文件管理"};
         }
     }
 
@@ -59,7 +59,13 @@ final class DockTabs {
 
             TextView label = LauncherUi.text(c, labels[i], size, pal.label, true);
             label.setSingleLine(true);
-            if (i == aiIndex) {
+            if (portrait) {
+                label.setGravity(Gravity.CENTER);
+                label.setTextSize(11.5f);
+                label.setCompoundDrawables(null, new PanelIcon(i, i == active ? pal.primaryInk : pal.secondary, dp(c, 18)), null, null);
+                label.setCompoundDrawablePadding(dp(c, 2));
+                pill.setPadding(0, dp(c, 5), 0, dp(c, 5));
+            } else if (i == aiIndex) {
                 boolean selected = i == active;
                 LauncherUi.attachLeadingSparkle(c, label, 12f, !selected && pal.gemini, false,
                         selected ? pal.primaryInk : pal.accent);

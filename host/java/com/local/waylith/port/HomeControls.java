@@ -2,8 +2,10 @@ package com.local.waylith.port;
 
 import android.content.Context;
 import android.text.TextUtils;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -16,6 +18,61 @@ final class HomeControls {
     HomeControls(Context context, LauncherUi.Palette pal) {
         this.context = context;
         this.pal = pal;
+    }
+
+    static final class Shortcut {
+        final String name;
+        final int icon;
+        final Runnable open;
+
+        Shortcut(String name, int icon, Runnable open) {
+            this.name = name;
+            this.icon = icon;
+            this.open = open;
+        }
+    }
+
+    View shortcuts(View poster, Runnable edit, Shortcut... items) {
+        LinearLayout column = new LinearLayout(context);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.addView(poster);
+        LinearLayout head = LauncherUi.row(context);
+        head.setPadding(0, LauncherUi.dp(context, 10), 0, LauncherUi.dp(context, 6));
+        head.addView(LauncherUi.text(context, "常用操作", 16, pal.label, true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        head.addView(LauncherUi.neutralButton(context, pal, "编辑首页", v -> edit.run()));
+        column.addView(head);
+
+        LinearLayout box = LauncherUi.glassCard(context, pal, 6, 6);
+        for (int start = 0; start < items.length; start += 4) {
+            if (start > 0) divider(box);
+            LinearLayout row = LauncherUi.row(context);
+            box.addView(row);
+            for (int i = start; i < Math.min(start + 4, items.length); i++) {
+                row.addView(shortcut(items[i]), new LinearLayout.LayoutParams(0, LauncherUi.dp(context, 66), 1));
+            }
+        }
+        column.addView(box);
+        return column;
+    }
+
+    private View shortcut(Shortcut item) {
+        LinearLayout action = new LinearLayout(context);
+        action.setOrientation(LinearLayout.VERTICAL);
+        action.setGravity(Gravity.CENTER);
+        int px = LauncherUi.dp(context, 21);
+        ImageView icon = new ImageView(context);
+        icon.setImageDrawable(new PanelIcon(item.icon, pal.accent, px));
+        action.addView(icon, new LinearLayout.LayoutParams(px, px));
+        action.addView(LauncherUi.vGap(context, 5));
+        TextView label = LauncherUi.text(context, item.name, 12, pal.label, true);
+        label.setSingleLine(true);
+        label.setGravity(Gravity.CENTER);
+        label.setAutoSizeTextTypeUniformWithConfiguration(9, 13, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        action.addView(label, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, LauncherUi.dp(context, 19)));
+        action.setBackground(LauncherUi.tapBg(context, 0, pal.rowPressed, 0, 12));
+        action.setOnClickListener(v -> item.open.run());
+        return action;
     }
 
     LinearLayout panel(View header) {

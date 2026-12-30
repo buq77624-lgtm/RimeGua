@@ -114,7 +114,7 @@ final class ModInspectorView {
         LinearLayout buttons = row(c);
         buttons.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         if (onHistory != null) {
-            buttons.addView(tintedButton(c, p, "历史版本", v -> { dismiss.run(); onHistory.run(); }));
+            buttons.addView(tintedButton(c, p, "历史版本", v -> { onHistory.run(); }));
             buttons.addView(hGap(c, 8));
         }
         if (onCopyId != null) {
@@ -122,7 +122,7 @@ final class ModInspectorView {
             buttons.addView(hGap(c, 8));
         }
         if (onViewAbout != null) {
-            buttons.addView(tintedButton(c, p, "About.xml", v -> { dismiss.run(); onViewAbout.run(); }));
+            buttons.addView(tintedButton(c, p, "About.xml", v -> { onViewAbout.run(); }));
             buttons.addView(hGap(c, 8));
         }
         if (onOpenDir != null) {

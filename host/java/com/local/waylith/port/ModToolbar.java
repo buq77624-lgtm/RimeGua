@@ -21,6 +21,7 @@ final class ModToolbar {
     }
 
     final LinearLayout card;
+    final TextView missing;
     private final TextView count, dirty, diagnostics;
     private final Consumer<Action> dispatch;
 
@@ -47,6 +48,11 @@ final class ModToolbar {
         diagnostics.setOnClickListener(click(Action.ISSUES));
         LauncherUi.attachPressMotion(diagnostics);
         meta.addView(diagnostics);
+        missing = LauncherUi.tag(c, "", pal.accentTint, pal.accent);
+        missing.setSingleLine(true);
+        LauncherUi.attachPressMotion(missing);
+        meta.addView(missing);
+
         if (portrait || compact) {
             strip.addView(portrait ? meta : LauncherLayout.scrollWrap(c, meta), fullWidth());
         } else {

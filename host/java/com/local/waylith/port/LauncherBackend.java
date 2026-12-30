@@ -7644,6 +7644,7 @@ final class LauncherBackend
         final List<String> forceLoadBefore = new ArrayList<String>();
         final List<String> incompatibleWith = new ArrayList<String>();
         final Map<String, List<String>> depAlternatives = new LinkedHashMap<String, List<String>>();
+        final Map<String, ModWorkshop.Target> dependencyHints = new LinkedHashMap<>();
     }
 
     static final class BackupOverview
@@ -7945,7 +7946,7 @@ final class LauncherBackend
     }
 
     // Schema 8 selects one About.xml list per rule instead of merging game versions.
-    private static final int MOD_INDEX_SCHEMA = 8;
+    private static final int MOD_INDEX_SCHEMA = 9;
 
     static List<ModInspectItem> loadModIndexCache(Context c)
     {
@@ -7988,6 +7989,7 @@ final class LauncherBackend
                 m.isOfficial = o.optBoolean("off", false);
                 m.steamId = o.optString("sid", "0");
                 readJsonStrArray(o.optJSONArray("deps"), m.dependencies);
+                ModWorkshop.decode(o.optJSONArray("hints"), m.dependencyHints);
                 readJsonStrArray(o.optJSONArray("la"), m.loadAfter);
                 readJsonStrArray(o.optJSONArray("lb"), m.loadBefore);
                 readJsonStrArray(o.optJSONArray("fla"), m.forceLoadAfter);
@@ -8130,7 +8132,8 @@ final class LauncherBackend
         }
         else
         {
-            item.steamId = readModSteamId(dir);
+            String published = readModSteamId(dir);
+            if (!"0".equals(published) || item.steamId.isEmpty()) item.steamId = published;
         }
         if (!isOfficial) {
             File stamp = new File(dir, ".port17-prepared");
@@ -8293,6 +8296,7 @@ final class LauncherBackend
                 if (m.isOfficial) o.put("off", true);
                 if (m.steamId != null && !"0".equals(m.steamId) && !m.steamId.isEmpty()) o.put("sid", m.steamId);
                 if (!m.dependencies.isEmpty()) o.put("deps", new JSONArray(m.dependencies));
+                if (!m.dependencyHints.isEmpty()) o.put("hints", ModWorkshop.encode(m.dependencyHints));
                 if (!m.loadAfter.isEmpty()) o.put("la", new JSONArray(m.loadAfter));
                 if (!m.loadBefore.isEmpty()) o.put("lb", new JSONArray(m.loadBefore));
                 if (!m.forceLoadAfter.isEmpty()) o.put("fla", new JSONArray(m.forceLoadAfter));
@@ -8351,17 +8355,28 @@ final class LauncherBackend
         return null;
     }
 
-    static ModDetailInfo readModDetail(File modDir)
+    static ModDetailInfo readModDetail(ModInspectItem m, Map<String, ModInspectItem> local, List<String> order)
     {
         ModDetailInfo info = new ModDetailInfo();
+        File modDir = new File(m.absPath);
         info.previewFile = findModPreviewImage(modDir);
+        // Use the same version selection and alternatives as the order checker and the search buttons.
+        Set<String> enabled = new HashSet<>();
+        if (order != null) for (String id : order) enabled.add(normalizePkgId(id));
+        else for (Map.Entry<String, ModInspectItem> entry : local.entrySet())
+            if (entry.getValue().active) enabled.add(entry.getKey());
+        for (String dep : m.dependencies)
+            info.dependencies.add(ModWorkshop.dependencyLabel(m, dep, local, enabled));
+        info.loadAfter.addAll(m.loadAfter);
+        info.loadBefore.addAll(m.loadBefore);
+        info.incompatibleWith.addAll(m.incompatibleWith);
         File about = findAboutXml(modDir);
         if (about == null) return info;
         String raw = readUtf8(about);
         if (raw.isEmpty()) return info;
         if (raw.charAt(0) == '\uFEFF') raw = raw.substring(1);
 
-        ModOrderMetadata.parse(raw).applyTo(info);
+        ModOrderMetadata.parse(raw).applyDescription(info);
         if (info.description.isEmpty()) info.description = readModDescription(modDir);
         return info;
     }
@@ -10284,7 +10299,7 @@ final class LauncherBackend
         if (dst == null) return null;
         if (dst.isFile() && dst.length() > 64L) return dst;
 
-        String urlStr = normalizeSteamThumbUrl(rawUrl, large ? 512 : 256, large ? 288 : 144);
+        String urlStr = normalizeSteamThumbUrl(rawUrl, large ? 768 : 384, large ? 432 : 216);
         if (urlStr.isEmpty()) return null;
 
         Proxy proxy = buildJavaProxy(effectiveProxyUrl);
@@ -10502,6 +10517,11 @@ final class LauncherBackend
         {
             if (!sub.isDirectory()) continue;
             String name = sub.getName();
+            if (new File(sub,ModBinding.CHOICE).exists() || new File(sub,ModBinding.SOURCE).exists()) {
+                JSONObject binding=ModBinding.read(sub);
+                if ("steam".equals(binding.optString("kind"))) map.put(binding.optString("steamId"),sub);
+                continue;
+            }
             if (WS_DIGITS_RE.matcher(name).matches() && !map.containsKey(name))
             {
                 map.put(name, sub);

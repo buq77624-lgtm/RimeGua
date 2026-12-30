@@ -807,9 +807,33 @@ final class RimArchoOrderEngine
             {
                 String depNorm = LauncherBackend.normalizePkgId(dep);
                 if (depNorm.isEmpty()) continue;
-                if (dependencyIndex(m, depNorm, activePos) == null)
+                Integer dp = activePos.get(depNorm);
+                if (dp == null || !map.containsKey(depNorm))
                 {
-                    addIssue(diag, 2, norm, nm, "缺少前置：" + displayNameFromMap(map, depNorm), curPos, -1, -1);
+                    // Check alternativePackageIds stand-in before reporting missing dependency!
+                    List<String> alts = m.depAlternatives.get(depNorm);
+                    boolean standInActive = false;
+                    if (alts != null)
+                    {
+                        for (String alt : alts)
+                        {
+                            if (activePos.containsKey(LauncherBackend.normalizePkgId(alt)) && map.containsKey(alt))
+                            {
+                                standInActive = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!standInActive)
+                    {
+                        String installed = ModWorkshop.installedDependency(depNorm, alts, map);
+                        ModWorkshop.Target hint = m.dependencyHints.get(depNorm);
+                        String label = hint == null ? depNorm : hint.label();
+                        String message = installed != null ? "前置已安装，需启用：" + displayNameFromMap(map, installed)
+                            : ModWorkshop.official(depNorm) ? "请导入游戏本体或官方 DLC：" + label
+                            : "缺少前置：" + label;
+                        addIssue(diag, 2, norm, nm, message, curPos, -1, -1);
+                    }
                 }
             }
             for (String inc : m.incompatibleWith)
