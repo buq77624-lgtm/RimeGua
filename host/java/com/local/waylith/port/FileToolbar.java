@@ -33,11 +33,12 @@ final class FileToolbar {
         stacked = portrait || compact;
         bar = new LinearLayout(c);
         bar.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        if (compact && !live) bar.setVisibility(View.GONE);
         if (!stacked) bar.setGravity(Gravity.CENTER_VERTICAL);
         int top = LauncherUi.dp(c, live ? (shortHeight ? 6 : 9) : (stacked ? 10 : 12));
         int left = stacked ? 12 : (live ? 14 : 16);
         bar.setPadding(LauncherUi.dp(c, left), top, LauncherUi.dp(c, stacked ? 12 : 14), top);
-        bar.addView(LauncherUi.segmentedControl(c, p, labels(portrait), modes(), selected, stacked, select));
+        if (!compact) bar.addView(LauncherUi.segmentedControl(c, p, labels(portrait), modes(), selected, stacked, select));
         if (!stacked) bar.addView(LauncherUi.flexSpacer(c));
     }
 

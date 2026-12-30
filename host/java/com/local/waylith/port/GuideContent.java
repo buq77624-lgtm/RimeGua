@@ -51,7 +51,7 @@ final class GuideContent {
             new Page(home,
                 "03 // DOCK & SWIPE GESTURE",
                 "底栏导航与左右滑切页",
-                "左右滑动切页。点首页的「布局」可调整模块位置、宽度和显示内容。",
+                "左右滑动切页。点首页的「编辑首页」可调整模块位置、宽度和显示内容。",
                 "③ 底栏导航 & 左右滑动",
                 new String[] { "← 左滑 / 右滑 →", "长按拖动" },
                 true
@@ -75,7 +75,7 @@ final class GuideContent {
             new Page(workshop,
                 "06 // WORKSHOP & BOOST",
                 "创意工坊与连接加速",
-                "支持 Steam 扫码/账号登录与合集下载，慢时点「网络加速」切节点或代理。",
+                "在「账号」登录 Steam 后，可从「发现」搜索模组，或在「下载」粘贴合集链接。",
                 "⑥ 独立工坊服务",
                 new String[] { "扫码登录", "合集依赖", "网络加速" },
                 false
