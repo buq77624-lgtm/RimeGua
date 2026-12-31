@@ -584,7 +584,7 @@ final class LauncherUi
         left.addView(text(c, title, phone ? 14f : 14.5f, p.label, false));
         if (subtitle != null && !subtitle.isEmpty())
         {
-            TextView sub = text(c, subtitle, phone ? 11.5f : 12f, p.tertiary, false);
+            TextView sub = text(c, subtitle, phone ? 11.5f : 12f, p.secondary, false);
             sub.setPadding(0, dp(c, 3), 0, 0);
             left.addView(sub);
         }
@@ -826,10 +826,10 @@ final class LauncherUi
                 ilp.rightMargin = dp(c, 3f);
                 segBox.addView(ic, ilp);
 
-                TextView lbl = text(c, labels[i], textSp, p.tertiary, false);
+                TextView lbl = text(c, labels[i], textSp, p.secondary, false);
                 lbl.setSingleLine(true);
                 lbl.setEllipsize(TextUtils.TruncateAt.END);
-                lbl.setAlpha(0.72f);
+                segBox.setContentDescription(labels[i] + "（受保护）");
                 segBox.addView(lbl);
 
                 if (sel)

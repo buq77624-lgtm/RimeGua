@@ -99,15 +99,20 @@ final class BackupInspectorView {
         LinearLayout head = new LinearLayout(c);
         head.setOrientation(LinearLayout.VERTICAL);
         head.setPadding(dp(c, 16), dp(c, 12), dp(c, 16), dp(c, 12));
-        head.addView(LauncherUi.text(c, "备份总览中心", 16.5f, pal.label, true));
-        TextView hint = LauncherUi.text(c, "集中管理备份模组 ZIP、已导出的模组 ZIP、存档副本、模组包排序备份、贴图原图与历史版本。",
-                11.5f, pal.tertiary, false);
+        head.addView(LauncherUi.text(c, "备份总览", 16.5f, pal.label, true));
+        TextView hint = LauncherUi.text(c, "点按卡片打开对应目录",
+                12f, pal.secondary, false);
         hint.setPadding(0, dp(c, 4), 0, 0);
         head.addView(hint);
         head.addView(LauncherUi.vGap(c, 10));
         LinearLayout row = LauncherUi.row(c);
         metric(row, "备份模组", backups.count, formatBytes(backups.bytes), true, openBackups);
-        metric(row, "导出ZIP", exports.count, formatBytes(exports.bytes), true, openExports);
+        metric(row, "导出 ZIP", exports.count, formatBytes(exports.bytes), true, openExports);
+        if (LauncherUi.screenWidthDp(c) < 520f * Math.max(1f, c.getResources().getConfiguration().fontScale)) {
+            head.addView(row);
+            head.addView(LauncherUi.vGap(c, 8));
+            row = LauncherUi.row(c);
+        }
         metric(row, "存档", data.saveBackups.size() + data.activeSaves.size(), data.saveBackups.size() + " 份副本", false, openSaves);
         metric(row, "排序方案", data.modpacks.size(), "点按定位", false, openPacks);
         head.addView(row);
@@ -128,8 +133,8 @@ final class BackupInspectorView {
                   BiConsumer<ExportedZipInfo, Boolean> manage) {
         section((list.backup ? "备份模组" : "模组 ZIP 导出") + "（" + list.count + " 份 · " + formatBytes(list.bytes) + "）", open);
         if (list.rows.isEmpty()) {
-            if (list.backup) row("暂无备份模组 ZIP", "可在「目录 → 文件」多选模组后点击「备份」生成 ZIP", null);
-            else row("暂无已导出的模组 ZIP", "可在「目录 → 文件」多选模组后点击「导出ZIP」保存到 下载/Port17", null);
+            if (list.backup) row("暂无备份模组 ZIP", "在「文件」中多选模组，点「备份」", null);
+            else row("暂无已导出的模组 ZIP", "在「文件」中多选模组，点「导出 ZIP」", null);
         }
         for (ExportedZipInfo item : list.rows) {
             parent.addView(LauncherUi.insetDivider(c, pal));

@@ -3076,7 +3076,7 @@ public final class LauncherActivity extends Activity
             }
             if (ll.getChildCount() >= 2)
             {
-                ll.getChildAt(ll.getChildCount() - 1).setAlpha(0.48f);
+                ll.getChildAt(ll.getChildCount() - 1).setAlpha(0.82f);
             }
         }
         FrameLayout wrap = new FrameLayout(this);
@@ -7808,7 +7808,8 @@ public final class LauncherActivity extends Activity
             @Override public void onClick(View v) { jumpToFolderInBrowser(new File(LauncherBackend.rwUserDir(LauncherActivity.this), "TextureCache")); }
         });
         LauncherUi.attachPressMotion(texTag);
-        gpuCard.addView(cardHeader("01 // GPU TEXTURE PIPELINE", "显卡贴图管线与图集保护", texTag));
+        final boolean stackTexture = isPhonePortrait() || LauncherUi.screenWidthDp(this) < 460f;
+        gpuCard.addView(cardHeader("01 // GPU TEXTURE PIPELINE", "贴图与图集保护", texTag));
         gpuCard.addView(LauncherUi.fullDivider(this, pal));
 
         final LauncherBackend.DeviceHardwareProfile texHw = LauncherBackend.detectHardwareProfile(this);
@@ -7831,7 +7832,7 @@ public final class LauncherActivity extends Activity
 
         final boolean atlasCheckOn = !"0".equals(mob.get("atlasCheck"));
         gpuCard.addView(guardRowIfLocked(LauncherUi.settingRow(this, pal,
-            "静态图集启动自检 (atlasCheck)",
+            "启动时检查图集",
             "进主菜单核验图集，损坏时自动重建",
             LauncherUi.appleSwitch(this, pal, atlasCheckOn, new Runnable()
             {
@@ -7848,12 +7849,12 @@ public final class LauncherActivity extends Activity
         String curVerify = ("0".equals(rawVerify) || "1".equals(rawVerify)) ? rawVerify : "auto";
         final boolean lockVerifyOff = (texQcomLocked && texHw.isLegacyAdreno) || (texGuardLocked && texHw.isLegacyMali);
         gpuCard.addView(LauncherUi.settingRow(this, pal,
-            "图集缓存逐块校验 (atlasVerify)",
+            "图集分块校验",
             lockVerifyOff ? "Adreno 6xx/7xx 与老 Mali 禁关防缺块" : "排查贴图黑块或错乱时可强制开启",
             LauncherUi.segmentedControl(this, pal,
                 new String[] { "自动", "关闭", "开启" },
                 new String[] { "auto", "0", "1" },
-                curVerify, false, new boolean[] { false, lockVerifyOff, false }, new LauncherUi.SegmentListener()
+                curVerify, stackTexture, new boolean[] { false, lockVerifyOff, false }, new LauncherUi.SegmentListener()
             {
                 @Override public void onSelect(String v)
                 {
@@ -7874,12 +7875,12 @@ public final class LauncherActivity extends Activity
         String curAtlasCpu = ("0".equals(rawAtlasCpu) || "1".equals(rawAtlasCpu)) ? rawAtlasCpu : "auto";
         final boolean lockAtlasGpu = texQcomLocked && texHw.isLegacyAdreno;
         gpuCard.addView(LauncherUi.settingRow(this, pal,
-            "图集编码方式 (atlasCpuEncode)",
+            "图集编码方式",
             lockAtlasGpu ? "Adreno 6xx/7xx 禁切 GPU 防缺块" : "图集编码异常时可切 CPU（重启生效）",
             LauncherUi.segmentedControl(this, pal,
                 new String[] { "自动", "GPU", "CPU" },
                 new String[] { "auto", "0", "1" },
-                curAtlasCpu, false, new boolean[] { false, lockAtlasGpu, false }, new LauncherUi.SegmentListener()
+                curAtlasCpu, stackTexture, new boolean[] { false, lockAtlasGpu, false }, new LauncherUi.SegmentListener()
             {
                 @Override public void onSelect(String v)
                 {
@@ -7898,12 +7899,12 @@ public final class LauncherActivity extends Activity
         String rawTexBuild = mob.containsKey("gpuTextureBuild") ? mob.get("gpuTextureBuild") : "auto";
         String curTexBuild = ("0".equals(rawTexBuild) || "1".equals(rawTexBuild)) ? rawTexBuild : "auto";
         gpuCard.addView(LauncherUi.settingRow(this, pal,
-            "散图加载编码器 (gpuTextureBuild)",
+            "单张贴图编码",
             "花图/黑叉可切 CPU，禁强 GPU 以保留安全回退",
             LauncherUi.segmentedControl(this, pal,
                 new String[] { "自动", "CPU 最稳", "GPU 加速" },
                 new String[] { "auto", "0", "1" },
-                curTexBuild, false, new boolean[] { false, false, texGuardLocked || texQcomLocked }, new LauncherUi.SegmentListener()
+                curTexBuild, stackTexture, new boolean[] { false, false, texGuardLocked || texQcomLocked }, new LauncherUi.SegmentListener()
             {
                 @Override public void onSelect(String v)
                 {
@@ -7922,7 +7923,7 @@ public final class LauncherActivity extends Activity
 
         boolean astcOn = !"0".equals(mob.get("astc"));
         gpuCard.addView(guardRowIfLocked(LauncherUi.settingRow(this, pal,
-            "ASTC 硬件压缩 (astc)",
+            "ASTC 硬件压缩",
             "仅天玑/Mali 生效，骁龙原生用 BC7",
             LauncherUi.appleSwitch(this, pal, astcOn, new Runnable()
             {
@@ -7943,7 +7944,7 @@ public final class LauncherActivity extends Activity
             "仅天玑/Mali 生效（推荐 10，老 Mali 选 0）",
             LauncherUi.segmentedControl(this, pal,
                 AdvancedOptions.ASTC_QUALITY.labels(), AdvancedOptions.ASTC_QUALITY.values(),
-                curQual, false, !texQcomLocked ? new boolean[] { false, false, false, texGuardLocked } : null, new LauncherUi.SegmentListener()
+                curQual, stackTexture, !texQcomLocked ? new boolean[] { false, false, false, texGuardLocked } : null, new LauncherUi.SegmentListener()
             {
                 @Override public void onSelect(String v)
                 {
@@ -7966,7 +7967,7 @@ public final class LauncherActivity extends Activity
             "仅天玑/Mali 生效，自动分配 3G~8G",
             LauncherUi.segmentedControl(this, pal,
                 AdvancedOptions.ASTC_CACHE.labels(), AdvancedOptions.ASTC_CACHE.values(),
-                curMb, new LauncherUi.SegmentListener()
+                curMb, stackTexture, new LauncherUi.SegmentListener()
             {
                 @Override public void onSelect(String v)
                 {
@@ -9631,8 +9632,21 @@ public final class LauncherActivity extends Activity
     }
 
     private View fileTabs(String current) {
-        return LauncherUi.segmentedControl(this,pal,new String[]{"文件","备份","贴图","快捷","存储"},
-            new String[]{"browse","backups","tex","quick","storage"},current,true,this::showFilesPane);
+        String[] keys = {"browse","backups","tex","quick","storage"};
+        LinearLayout tabs = LauncherUi.segmentedControl(this, pal,
+            new String[]{"文件","备份","贴图","快捷","存储"}, keys, current, true, this::showFilesPane);
+        for (int i = 0; i < keys.length; i++) {
+            View child = tabs.getChildAt(i);
+            if (!(child instanceof TextView)) continue;
+            TextView tab = (TextView) child;
+            boolean active = keys[i].equals(current);
+            tab.setSelected(active);
+            tab.setTextSize(12f);
+            tab.setMinHeight(LauncherUi.dp(this, 36));
+            tab.setTextColor(active ? pal.primaryInk : pal.label);
+            if (active) tab.setBackground(LauncherUi.roundRect(this, pal.primaryBg, 0, 11f));
+        }
+        return tabs;
     }
 
     private void ensureFilesWorkspaceBuilt()
@@ -9648,7 +9662,7 @@ public final class LauncherActivity extends Activity
         {
             filesCompactSwitchRow = LauncherUi.row(this);
             LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            swLp.bottomMargin = LauncherUi.dp(this, 7);
+            swLp.bottomMargin = LauncherUi.dp(this, 10);
             filesViewportContainer.addView(filesCompactSwitchRow, swLp);
         }
 
@@ -10295,8 +10309,14 @@ public final class LauncherActivity extends Activity
                 catch (Throwable e) { toast("系统文件应用暂不支持直开此目录"); }
             } : null);
         }
-        if (compactW) rightCol.addView(fileTabs(filesSubView));
-        toolbar.attach(rightCol);
+        if (compactW) {
+            // Same standalone selector and gap as the live browser.
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.bottomMargin = LauncherUi.dp(this, 10);
+            contentContainer.addView(fileTabs(filesSubView), lp);
+        } else {
+            toolbar.attach(rightCol);
+        }
 
         if ("backups".equals(filesSubView))
         {

@@ -145,11 +145,11 @@ final class StorageViews {
         box.setFocusable(true);
         box.setOnClickListener(onClick);
         box.addView(LauncherUi.text(context, value, 16f, accent ? pal.accent : pal.label, true));
-        TextView lbl = LauncherUi.text(context, label, 11f, pal.secondary, true);
+        TextView lbl = LauncherUi.text(context, label, 12f, pal.label, true);
         lbl.setSingleLine(true);
         lbl.setPadding(0, LauncherUi.dp(context, 2), 0, 0);
         box.addView(lbl);
-        TextView subTv = LauncherUi.text(context, sub, 9.5f, pal.tertiary, false);
+        TextView subTv = LauncherUi.text(context, sub, 11f, pal.secondary, false);
         subTv.setSingleLine(true);
         subTv.setEllipsize(TextUtils.TruncateAt.END);
         subTv.setPadding(0, LauncherUi.dp(context, 1), 0, 0);
@@ -161,9 +161,9 @@ final class StorageViews {
                                        LinearLayout parent, String title, View rightAction)
     {
         LinearLayout r = LauncherUi.row(context);
-        r.setBackground(LauncherUi.roundRect(context, pal.inputBg, 0, 0f));
+        r.setBackgroundColor(pal.accentTint);
         r.setPadding(LauncherUi.dp(context, 16), LauncherUi.dp(context, 8), LauncherUi.dp(context, 14), LauncherUi.dp(context, 8));
-        r.addView(LauncherUi.text(context, title, 12.5f, pal.secondary, true),
+        r.addView(LauncherUi.text(context, title, 13f, pal.label, true),
             new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         if (rightAction != null) r.addView(rightAction);
         parent.addView(r);
