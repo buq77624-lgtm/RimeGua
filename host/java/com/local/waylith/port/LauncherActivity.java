@@ -217,9 +217,9 @@ public final class LauncherActivity extends Activity
     private TextView tvInactiveEmpty, tvActiveEmpty;
     private ModBatchBar inactiveBar, activeBar;
     private DragReorderListView inactiveListView;
-    private InactiveModAdapter inactiveAdapter;
+    private BaseAdapter inactiveAdapter;
     private DragReorderListView activeListView;
-    private ActiveModAdapter activeAdapter;
+    private BaseAdapter activeAdapter;
 
     // AI Tools sub-mode ("translate" | "editor" | "logfix")
     private String aiSubMode = "translate";
@@ -249,13 +249,9 @@ public final class LauncherActivity extends Activity
     private String lastWsFingerprint = "";
     private String lastWsAuthFingerprint = "";
     private String lastWsAuthState = "";
-    private boolean wsPreferCode = true;
     private boolean wsAutoUpdateCheckPending = false;
     private boolean wsServiceKnownRunning = false;
     private String wsDraftLinks = "";
-    private String wsDraftAccount = "";
-    private String wsDraftPassword = "";
-    private String wsDraftCode = "";
     private String wsSearchQuery = "";
     private String wsFilterMode = "all"; // "all" | "updatable" | "installed" | "active" | "selected"
     private boolean wsWorkspaceBuilt = false;
@@ -343,7 +339,7 @@ public final class LauncherActivity extends Activity
                             }
                             if (svcRunning && fresh != null && fresh.valid)
                             {
-                                if (autoPendingSnapshot && wsAutoUpdateCheckPending && "Online".equals(fresh.sessionState) && !fresh.busy)
+                                if (autoPendingSnapshot && wsAutoUpdateCheckPending && fresh.guestOnline && !fresh.busy)
                                 {
                                     wsAutoUpdateCheckPending = false;
                                     try
@@ -1466,7 +1462,7 @@ public final class LauncherActivity extends Activity
         File mob=LauncherBackend.mobileTxtFile(this);
         String current=LauncherBackend.getKv(mob,"workshopUpdates","1");
         boolean on=!"0".equals(current) && !"false".equalsIgnoreCase(current);
-        LauncherUi.showAppleChoiceListDialog(this,"检查工坊更新","登录 Steam 后检查已安装的工坊模组，不会自动替换文件。",
+        LauncherUi.showAppleChoiceListDialog(this,"检查工坊更新","连接游客服务后检查已安装的工坊模组，不会自动替换文件。",
             java.util.Arrays.asList("每天自动检查","仅手动检查"),on?0:1,index->{
                 if (index==0 || index==1) LauncherBackend.setKv(mob,"workshopUpdates",index==0?"1":"0");
             });
@@ -4087,8 +4083,14 @@ public final class LauncherActivity extends Activity
         });
     }
 
-    private void renderVersionSaveTab()
-    {
+    private void renderVersionSaveTab() {
+        guideTargetVerHeader = null;
+        VersionLibraryView.render(this, pal, contentContainer, isCompactWidth(), libraryPane,
+                value -> openPage(TAB_VER, value), this::buildVersionCard, this::buildSaveCard,
+                this::buildLauncherScanCard);
+    }
+
+    private LinearLayout buildVersionCard() {
         LinearLayout verCol = LauncherUi.groupCard(this, pal);
         LinearLayout verBtns = LauncherUi.row(this);
         verBtns.addView(LauncherUi.primaryButton(this, pal, "导入新版本", v -> promptImportGameMode(true)));
@@ -4106,7 +4108,22 @@ public final class LauncherActivity extends Activity
                 this::startSwitchVersionTask, ver -> LauncherUi.showAppleDialog(this, "删除游戏版本",
                         VersionLibraryView.versionDeleteMessage(ver), null, "删除", true,
                         () -> startDeleteVersionTask(ver), "取消", null));
+        return verCol;
+    }
 
+    private void showCloudSaves() {
+        LauncherUi.showAppleDialog(this, "Steam 云存档",
+                "在 Steam 官方网页登录，下载环世界的 .rws 存档。返回后选择导入，同名存档会另存为副本。网页账号与工坊相互独立。",
+                null, "打开 Steam 网页", false, () -> {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW,
+                                Uri.parse("https://store.steampowered.com/account/remotestorageapp/?appid=294100"))
+                                .addCategory(Intent.CATEGORY_BROWSABLE));
+                    } catch (RuntimeException failed) { toast("请检查默认浏览器"); }
+                }, "取消", null);
+    }
+
+    private LinearLayout buildSaveCard() {
         LinearLayout saveCol = LauncherUi.groupCard(this, pal);
         List<LauncherBackend.SaveFileInfo> saves = stats.saves;
         saveCol.addView(cardHeader("02 // SAVES", VersionLibraryView.savesTitle(saves.size(), stats.saveBytes),
@@ -4118,19 +4135,12 @@ public final class LauncherActivity extends Activity
                             if (deleteSave(sf)) { toast("已删除"); refreshStatsAsync(); }
                         }, "取消", null),
                 this::compareSaveOrder);
-
-        if (isCompactWidth()) {
-            contentContainer.addView(LauncherUi.segmentedControl(this,pal,
-                new String[]{"游戏存档","游戏版本","启动器"},new String[]{"saves","versions","launchers"},
-                libraryPane,true,value->openPage(TAB_VER,value)));
-            contentContainer.addView(LauncherUi.vGap(this,9));
-            contentContainer.addView("launchers".equals(libraryPane) ? buildLauncherScanCard() :
-                "versions".equals(libraryPane) ? verCol : saveCol);
-        } else {
-            contentContainer.addView(twoColRow(verCol, 0.96f, saveCol, 1.04f, 14f));
-            contentContainer.addView(LauncherUi.vGap(this, 14));
-            contentContainer.addView(buildLauncherScanCard());
-        }
+        LinearLayout library = new LinearLayout(this);
+        library.setOrientation(LinearLayout.VERTICAL);
+        library.addView(VersionLibraryView.cloudEntry(this, pal, this::showCloudSaves));
+        library.addView(LauncherUi.vGap(this, 10));
+        library.addView(saveCol);
+        return library;
     }
 
     private void startDeleteVersionTask(LauncherBackend.GameVersionInfo version) {
@@ -4380,14 +4390,10 @@ public final class LauncherActivity extends Activity
             {
                 @Override public void run(final LauncherTaskManager.TaskItem item)
                 {
-                    final LauncherBackend.SaveImportResult res = LauncherBackend.importSaves(appCtx, copy, new LauncherBackend.ProgressCallback()
-                    {
-                        @Override public void onProgress(final int pct, final String line) { item.update(pct, line); }
-                    });
+                    SaveImporter.Result res = LauncherBackend.importSaves(appCtx, copy, item::update);
                     final LauncherBackend.DashboardStats freshStats = LauncherBackend.collectStats(appCtx);
-                    String msg = res.importedCount > 0
-                        ? ("已导入 " + res.importedCount + " 份存档（" + LauncherBackend.formatBytes(res.totalBytes) + "）")
-                        : "未找到有效的 .rws 存档文件";
+                    String msg = res.message();
+                    if (res.failedCount > 0) item.appendDetail(res.firstError);
                     if (res.importedCount > 0) item.complete(msg, null, null);
                     else item.fail(msg);
                     onBackgroundTaskResult(appCtx, TAB_VER, new Runnable()
@@ -4562,7 +4568,9 @@ public final class LauncherActivity extends Activity
         leftPane.addView(LauncherUi.fullDivider(this, pal));
 
         inactiveListView = ModListPane.list(this, pal, false, modSwipeListener(inactiveSelection));
-        inactiveAdapter = new InactiveModAdapter();
+        inactiveAdapter = new ModRowAdapter<>(modLists.inactiveRows, ModRows.Inactive.class,
+                ignored -> newInactiveRow(), (row, position) ->
+                row.bind(position, modLists.inactiveRows.get(position), inactiveSelection, pal), this::bindRowThumbnail);
         inactiveListView.setAdapter(inactiveAdapter);
         tvInactiveEmpty = ModListPane.attach(leftPane, inactiveListView, pal);
 
@@ -4616,7 +4624,8 @@ public final class LauncherActivity extends Activity
                 moveDraftSlotInPlace(fromSlot, toSlot, norm, false);
             }
         });
-        activeAdapter = new ActiveModAdapter();
+        activeAdapter = new ModRowAdapter<>(modLists.activeSlots, ModRows.Active.class,
+                this::newActiveRow, this::bindActiveRow, this::bindRowThumbnail);
         activeListView.setAdapter(activeAdapter);
         tvActiveEmpty = ModListPane.attach(rightPane, activeListView, pal);
 
@@ -4852,74 +4861,22 @@ public final class LauncherActivity extends Activity
         refreshSelection(selection);
     }
 
-    private void batchEnableSelectedInactiveMods()
-    {
-        if (inactiveSelection.count() == 0)
-        {
+    private void batchEnableSelectedInactiveMods() {
+        if (inactiveSelection.count() == 0) {
             toast("请先点击勾选要启用的模组");
             return;
         }
-        List<LauncherBackend.ModInspectItem> targets = new ArrayList<LauncherBackend.ModInspectItem>();
-        if (modInspectCache != null)
-        {
-            for (LauncherBackend.ModInspectItem m : modInspectCache)
-            {
-                if (m == null || ModLists.isCore(m)) continue;
-                String n = LauncherBackend.normalizePkgId(m.packageId);
-                if (!n.isEmpty() && inactiveSelection.contains(n))
-                {
-                    targets.add(m);
-                }
-            }
-        }
-        batchEnableModItems(targets, "已批量启用");
+        batchEnableModItems(ModEnablePreview.selected(modInspectCache, inactiveSelection), "已批量启用");
     }
 
-    private void promptEnableAllFilteredInactiveMods()
-    {
-        final List<LauncherBackend.ModInspectItem> targets = new ArrayList<LauncherBackend.ModInspectItem>();
-        int missingIdCount = 0;
-        for (LauncherBackend.ModInspectItem m : modLists.inactiveRows)
-        {
-            if (m == null || ModLists.isCore(m)) continue;
-            if (m.packageId == null || m.packageId.trim().isEmpty())
-            {
-                missingIdCount++;
-                continue;
-            }
-            targets.add(m);
-        }
-        if (targets.isEmpty())
-        {
-            toast(missingIdCount > 0 ? "当前模组均缺少 packageId，无法加入排序" : "当前列表没有可启用的模组");
+    private void promptEnableAllFilteredInactiveMods() {
+        ModEnablePreview preview = new ModEnablePreview(modLists.inactiveRows, !inactiveSearchQuery.isEmpty());
+        if (preview.targets.isEmpty()) {
+            toast(preview.emptyMessage());
             return;
         }
-        final boolean hasFilter = !inactiveSearchQuery.isEmpty();
-        String title = hasFilter
-            ? ("一键启用筛选结果（" + targets.size() + " 个）")
-            : ("一键启用全部模组（" + targets.size() + " 个）");
-        StringBuilder msg = new StringBuilder();
-        msg.append("将把当前").append(hasFilter ? "筛选出的 " : "全部未启用的 ")
-            .append(targets.size()).append(" 个模组追加到右侧已启用排序末尾，并自动触发依赖检查。");
-        if (missingIdCount > 0)
-        {
-            msg.append("\n（另有 ").append(missingIdCount).append(" 个缺少 packageId 的模组将自动跳过）");
-        }
-        if (targets.size() >= 25)
-        {
-            msg.append("\n\n建议：一次性启用较多模组后，点击顶部「智能排序」整理前后依赖，确认无误再点「保存」写入 ModsConfig.xml。");
-        }
-        else
-        {
-            msg.append("\n\n修改仅保存在草稿中，确认无误后点击顶部「保存」生效。");
-        }
-        LauncherUi.showAppleDialog(this, title, msg.toString(), null, "全部启用", false, new Runnable()
-        {
-            @Override public void run()
-            {
-                batchEnableModItems(targets, hasFilter ? "已启用筛选模组" : "已一键启用");
-            }
-        }, "取消", null);
+        LauncherUi.showAppleDialog(this, preview.title(), preview.message(), null, "全部启用", false,
+                () -> batchEnableModItems(preview.targets, preview.completion()), "取消", null);
     }
 
     private void batchEnableModItems(List<LauncherBackend.ModInspectItem> items, String actionLabel)
@@ -5338,26 +5295,15 @@ public final class LauncherActivity extends Activity
 
     private void promptPickedUpExactSlot()
     {
-        final int fromIdx = findPickedUpSlotIndex();
-        if (fromIdx < 0 || draftActiveOrder == null) return;
-        final EditText et = LauncherUi.input(this, pal, "输入 1 ~ " + draftActiveOrder.size(), String.valueOf(fromIdx + 1), false);
-        LauncherUi.showAppleDialog(this, "移动到指定序号", "当前位于 #" + (fromIdx + 1) + "，目标范围 1~" + draftActiveOrder.size() + "：",
-            et, "移动", false, new Runnable()
-            {
-                @Override public void run()
-                {
-                    try
-                    {
-                        int target1Based = Integer.parseInt(et.getText().toString().trim());
-                        int destIdx = Math.max(0, Math.min(draftActiveOrder.size() - 1, target1Based - 1));
-                        String movedNorm = pickedUpModNorm;
-                        pickedUpModNorm = null;
-                        pickedUpSlotHint = -1;
-                        moveDraftSlotInPlace(fromIdx, destIdx, movedNorm, true);
-                    }
-                    catch (NumberFormatException e) { toast("请输入有效数字"); }
-                }
-            }, "取消", null);
+        int from = findPickedUpSlotIndex();
+        if (from < 0 || draftActiveOrder == null) return;
+        ModPositionMenu.prompt(this, pal, "移动到指定序号", from, draftActiveOrder.size(), dest -> {
+            int slot = Math.max(0, Math.min(draftActiveOrder.size() - 1, dest));
+            String norm = pickedUpModNorm;
+            pickedUpModNorm = null;
+            pickedUpSlotHint = -1;
+            moveDraftSlotInPlace(from, slot, norm, true);
+        }, this::toast);
     }
 
     private void moveDraftSlotInPlace(int fromIdx, int toIdx, String normHint, boolean scrollIntoView)
@@ -5438,232 +5384,96 @@ public final class LauncherActivity extends Activity
         });
     }
 
-    private final class InactiveModAdapter extends BaseAdapter
-    {
-        @Override public int getCount() { return modLists.inactiveRows.size(); }
-        @Override public Object getItem(int position) { return modLists.inactiveRows.get(position); }
-        @Override public long getItemId(int position) { return position; }
-
-        @Override public View getView(int position, View convertView, ViewGroup parent)
-        {
-            final ModRows.Inactive vh;
-            if (convertView == null)
-            {
-                vh = new ModRows.Inactive(LauncherActivity.this, pal, isPhonePortrait());
-                LinearLayout row = vh.row;
-                vh.btnEnable.setOnClickListener(new View.OnClickListener()
-                {
-                    @Override public void onClick(View v)
-                    {
-                        LauncherBackend.ModInspectItem m = vh.boundItem;
-                        if (m == null || m.packageId == null || m.packageId.trim().isEmpty())
-                        {
-                            toast("此模组缺少 packageId，无法加入排序");
-                            return;
-                        }
-                        String idLower = m.packageId.trim().toLowerCase(Locale.US);
-                        draftActiveOrder.add(idLower);
-                        modOrderDirty = true;
-                        recomputeModDiag();
-                        flashRecentlyMoved(LauncherBackend.normalizePkgId(idLower));
-                        toast("已启用「" + m.name + "」→ #" + draftActiveOrder.size());
-                        bindModWorkspace();
-                    }
-                });
-                attachModRowActions(vh, inactiveSelection);
-                row.setTag(vh);
-                convertView = row;
+    private ModRows.Inactive newInactiveRow() {
+        ModRows.Inactive holder = new ModRows.Inactive(this, pal, isPhonePortrait());
+        holder.btnEnable.setOnClickListener(v -> {
+            LauncherBackend.ModInspectItem item = holder.boundItem;
+            if (item == null || item.packageId == null || item.packageId.trim().isEmpty()) {
+                toast("此模组缺少 packageId，无法加入排序");
+                return;
             }
-            else
-            {
-                vh = (ModRows.Inactive) convertView.getTag();
-            }
-
-            vh.bind(position, modLists.inactiveRows.get(position), inactiveSelection, pal);
-            bindRowThumbnail(vh);
-            return convertView;
-        }
+            String id = item.packageId.trim().toLowerCase(Locale.US);
+            draftActiveOrder.add(id);
+            modOrderDirty = true;
+            recomputeModDiag();
+            flashRecentlyMoved(LauncherBackend.normalizePkgId(id));
+            toast("已启用「" + item.name + "」→ #" + draftActiveOrder.size());
+            bindModWorkspace();
+        });
+        attachModRowActions(holder, inactiveSelection);
+        return holder;
     }
 
-    private final class ActiveModAdapter extends BaseAdapter
-    {
-        @Override public int getCount() { return modLists.activeSlots.size(); }
-        @Override public Object getItem(int position) { return modLists.activeSlots.get(position); }
-        @Override public long getItemId(int position) { return position; }
-
-        @Override public View getView(int position, View convertView, ViewGroup parent)
-        {
-            final ModRows.Active vh;
-            if (convertView == null)
-            {
-                vh = new ModRows.Active(LauncherActivity.this, pal, isPhonePortrait());
-                LinearLayout row = vh.row;
-                vh.btnDisable.setOnClickListener(new View.OnClickListener()
-                {
-                    @Override public void onClick(View v)
-                    {
-                        int s = vh.boundSlotIdx;
-                        if (draftActiveOrder != null && s >= 0 && s < draftActiveOrder.size())
-                        {
-                            String removedNorm = LauncherBackend.normalizePkgId(draftActiveOrder.get(s));
-                            draftActiveOrder.remove(s);
-                            if (pickedUpModNorm != null && pickedUpModNorm.equals(removedNorm))
-                            {
-                                pickedUpModNorm = null;
-                                pickedUpSlotHint = -1;
-                            }
-                            modOrderDirty = true;
-                            recomputeModDiag();
-                            bindModWorkspace();
-                        }
-                    }
-                });
-                View.OnClickListener pick = v -> enterPickUpMode(vh.boundSlotIdx);
-                vh.gripHandle.setOnClickListener(pick);
-                vh.btnPickChip.setOnClickListener(pick);
-                vh.btnPlaceAbove.setOnClickListener(v -> placePickedUpRelativeTo(vh.boundSlotIdx, false));
-                vh.btnPlaceBelow.setOnClickListener(new View.OnClickListener()
-                {
-                    @Override public void onClick(View v)
-                    {
-                        if (vh.boundIsSelfPicked)
-                        {
-                            pickedUpModNorm = null;
-                            pickedUpSlotHint = -1;
-                            refreshModWorkspaceInPlace();
-                        }
-                        else
-                        {
-                            placePickedUpRelativeTo(vh.boundSlotIdx, true);
-                        }
-                    }
-                });
-
-                vh.ord.setOnClickListener(v -> {
-                    if (activeSelection.enabled()) handleModMultiTap(activeSelection, vh.boundPos, vh.boundNorm);
-                    else enterPickUpMode(vh.boundSlotIdx);
-                });
-                vh.ord.setOnLongClickListener(new View.OnLongClickListener()
-                {
-                    @Override public boolean onLongClick(View v)
-                    {
-                        if (activeSelection.enabled())
-                        {
-                            if ("ludeon.rimworld".equals(vh.boundNorm))
-                            {
-                                toast("核心本体不可停用");
-                                return true;
-                            }
-                            if (applyModRange(activeSelection, vh.boundPos, vh.boundNorm))
-                            {
-                                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
-                                updateModBatchBannersUi();
-                                notifyDataSetChanged();
-                            }
-                            return true;
-                        }
-                        showSlotJumpDialog(vh.boundSlotIdx, vh.boundRawId, vh.boundDisplayName);
-                        return true;
-                    }
-                });
-
-                attachModRowActions(vh, activeSelection);
-
-                row.setTag(vh);
-                convertView = row;
+    private ModRows.Active newActiveRow(BaseAdapter owner) {
+        ModRows.Active holder = new ModRows.Active(this, pal, isPhonePortrait());
+        holder.btnDisable.setOnClickListener(v -> {
+            int slot = holder.boundSlotIdx;
+            if (draftActiveOrder == null || slot < 0 || slot >= draftActiveOrder.size()) return;
+            String removed = LauncherBackend.normalizePkgId(draftActiveOrder.get(slot));
+            draftActiveOrder.remove(slot);
+            if (pickedUpModNorm != null && pickedUpModNorm.equals(removed)) {
+                pickedUpModNorm = null;
+                pickedUpSlotHint = -1;
             }
-            else
-            {
-                vh = (ModRows.Active) convertView.getTag();
+            modOrderDirty = true;
+            recomputeModDiag();
+            bindModWorkspace();
+        });
+        View.OnClickListener pick = v -> enterPickUpMode(holder.boundSlotIdx);
+        holder.gripHandle.setOnClickListener(pick);
+        holder.btnPickChip.setOnClickListener(pick);
+        holder.btnPlaceAbove.setOnClickListener(v -> placePickedUpRelativeTo(holder.boundSlotIdx, false));
+        holder.btnPlaceBelow.setOnClickListener(v -> {
+            if (holder.boundIsSelfPicked) {
+                pickedUpModNorm = null;
+                pickedUpSlotHint = -1;
+                refreshModWorkspaceInPlace();
+            } else placePickedUpRelativeTo(holder.boundSlotIdx, true);
+        });
+        holder.ord.setOnClickListener(v -> {
+            if (activeSelection.enabled()) handleModMultiTap(activeSelection, holder.boundPos, holder.boundNorm);
+            else enterPickUpMode(holder.boundSlotIdx);
+        });
+        holder.ord.setOnLongClickListener(v -> {
+            if (!activeSelection.enabled()) {
+                showSlotJumpDialog(holder.boundSlotIdx, holder.boundRawId, holder.boundDisplayName);
+            } else if (ModLists.CORE.equals(holder.boundNorm)) {
+                toast("核心本体不可停用");
+            } else if (applyModRange(activeSelection, holder.boundPos, holder.boundNorm)) {
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                updateModBatchBannersUi();
+                owner.notifyDataSetChanged();
             }
+            return true;
+        });
+        attachModRowActions(holder, activeSelection);
+        return holder;
+    }
 
-            int slotIdx = modLists.activeSlots.get(position);
-            vh.bind(position, draftActiveOrder.get(slotIdx), modLists, lastModDiag, findPickedUpSlotIndex(),
+    private void bindActiveRow(ModRows.Active holder, int position) {
+        int slot = modLists.activeSlots.get(position);
+        holder.bind(position, draftActiveOrder.get(slot), modLists, lastModDiag, findPickedUpSlotIndex(),
                 recentlyMovedModNorm, "all".equals(activeFilterMode) && activeSearchQuery.isEmpty(), pal);
-            bindRowThumbnail(vh);
-            return convertView;
-        }
     }
 
-    private void showSlotJumpDialog(final int slotIdx, final String rawId, final String displayName)
+    private void showSlotJumpDialog(int slot, String rawId, String displayName)
     {
-        final String norm = LauncherBackend.normalizePkgId(rawId);
-        int suggestedPos = -1;
-        List<LauncherBackend.ModIssue> issues = lastModDiag != null ? lastModDiag.byPkg.get(norm) : null;
-        if (issues != null)
-        {
-            int bestSev = -1;
-            for (LauncherBackend.ModIssue iss : issues)
-            {
-                if (iss.suggestedPos > 0 && iss.suggestedPos != (slotIdx + 1) && iss.severity >= bestSev)
-                {
-                    bestSev = iss.severity;
-                    suggestedPos = iss.suggestedPos;
-                }
-            }
-        }
-
-        final List<String> opts = new ArrayList<String>();
-        final List<String> actions = new ArrayList<String>();
-        if (suggestedPos > 0)
-        {
-            opts.add("移到建议位置 (第 " + suggestedPos + " 位)");
-            actions.add("suggested");
-        }
-        opts.add("移到最顶部 (#1)"); actions.add("top");
-        opts.add("移到官方 DLC 之后"); actions.add("after_dlc");
-        opts.add("移到最底部 (#" + draftActiveOrder.size() + ")"); actions.add("bottom");
-        opts.add("向上移动 10 位"); actions.add("up10");
-        opts.add("向下移动 10 位"); actions.add("down10");
-        opts.add("跳至指定序号 #…"); actions.add("custom");
-        final boolean isCore = "ludeon.rimworld".equals(norm);
-        if (!isCore) { opts.add("禁用此模组"); actions.add("disable"); }
-
-        final int fSuggestedPos = suggestedPos;
-        LauncherUi.showAppleChoiceListDialog(this, "#" + (slotIdx + 1) + " · " + displayName, rawId, opts, -1, new LauncherUi.ChoiceListener()
-        {
-            @Override public void onPick(int index)
-            {
-                if (index < 0 || index >= actions.size()) return;
-                String act = actions.get(index);
-                if ("suggested".equals(act)) moveDraftSlotInPlace(slotIdx, fSuggestedPos - 1, norm, true);
-                else if ("top".equals(act)) moveDraftSlotInPlace(slotIdx, 0, norm, true);
-                else if ("after_dlc".equals(act))
-                {
-                    int gap = findSlotRightAfterOfficialDlcs();
-                    int dest = (gap > slotIdx) ? (gap - 1) : gap;
-                    moveDraftSlotInPlace(slotIdx, dest, norm, true);
-                }
-                else if ("bottom".equals(act)) moveDraftSlotInPlace(slotIdx, draftActiveOrder.size() - 1, norm, true);
-                else if ("up10".equals(act)) moveDraftSlotInPlace(slotIdx, slotIdx - 10, norm, true);
-                else if ("down10".equals(act)) moveDraftSlotInPlace(slotIdx, slotIdx + 10, norm, true);
-                else if ("custom".equals(act))
-                {
-                    final EditText et = LauncherUi.input(LauncherActivity.this, pal, "输入 1 ~ " + draftActiveOrder.size(), String.valueOf(slotIdx + 1), false);
-                    LauncherUi.showAppleDialog(LauncherActivity.this, "移动到指定位置", "当前位于 #" + (slotIdx + 1) + "，目标范围 1~" + draftActiveOrder.size() + "：",
-                        et, "移动", false, new Runnable()
-                        {
-                            @Override public void run()
-                            {
-                                try
-                                {
-                                    int target1Based = Integer.parseInt(et.getText().toString().trim());
-                                    moveDraftSlotInPlace(slotIdx, target1Based - 1, norm, true);
-                                }
-                                catch (NumberFormatException e) { toast("请输入有效数字"); }
-                            }
-                        }, "取消", null);
-                }
-                else if ("disable".equals(act) && !isCore && draftActiveOrder != null && slotIdx >= 0 && slotIdx < draftActiveOrder.size())
-                {
-                    draftActiveOrder.remove(slotIdx);
+        String norm = LauncherBackend.normalizePkgId(rawId);
+        boolean core = ModLists.CORE.equals(norm);
+        java.util.function.IntConsumer move = dest -> moveDraftSlotInPlace(slot, dest, norm, true);
+        ModPositionMenu menu = new ModPositionMenu(slot, core,
+                lastModDiag == null ? null : lastModDiag.byPkg.get(norm),
+                () -> draftActiveOrder.size(), this::findSlotRightAfterOfficialDlcs, move,
+                () -> ModPositionMenu.prompt(this, pal, "移动到指定位置", slot, draftActiveOrder.size(), move, this::toast),
+                () -> {
+                    if (core || draftActiveOrder == null || slot < 0 || slot >= draftActiveOrder.size()) return;
+                    draftActiveOrder.remove(slot);
                     modOrderDirty = true;
                     recomputeModDiag();
                     if (activeTab == TAB_MODS && !showModToolsDrawer && modsWorkspaceBuilt) bindModWorkspace();
                     else renderActiveTab();
-                }
-            }
-        });
+                });
+        menu.show(this, slot, displayName, rawId);
     }
 
     private void showModIssuesSheet()
@@ -6517,10 +6327,10 @@ public final class LauncherActivity extends Activity
             {
                 String txt = wsLinksEdit != null ? wsLinksEdit.getText().toString().trim() : "";
                 if (txt.isEmpty()) { toast("请粘贴工坊链接或数字 ID"); return; }
-                String curSt = (isProcessRunning(":workshop") && wsSnapshot != null && wsSnapshot.valid) ? wsSnapshot.sessionState : "";
-                if (!"Online".equals(curSt))
+                boolean guestReady = isProcessRunning(":workshop") && wsSnapshot != null && wsSnapshot.valid && wsSnapshot.guestOnline;
+                if (!guestReady)
                 {
-                    toast("请先在「账号」启动服务并登录 Steam");
+                    toast("请先在「账号」连接游客服务");
                     return;
                 }
                 try
@@ -6541,8 +6351,8 @@ public final class LauncherActivity extends Activity
         {
             @Override public void onClick(View v)
             {
-                String curSt = (isProcessRunning(":workshop") && wsSnapshot != null && wsSnapshot.valid) ? wsSnapshot.sessionState : "";
-                if (!"Online".equals(curSt)) { toast("请先登录 Steam"); return; }
+                boolean guestReady = isProcessRunning(":workshop") && wsSnapshot != null && wsSnapshot.valid && wsSnapshot.guestOnline;
+                if (!guestReady) { toast("请先连接游客服务"); return; }
                 sendWsSimpleCmd("download_selected");
             }
         });
@@ -6721,11 +6531,11 @@ public final class LauncherActivity extends Activity
         String badgeTxt;
         int badgeBg, badgeFg;
         if (!svcRunning) { badgeTxt = "未启动"; badgeBg = pal.inputBg; badgeFg = pal.secondary; }
-        else if ("Online".equals(st)) { badgeTxt = "已登录"; badgeBg = pal.greenTint; badgeFg = pal.green; }
+        else if ("Online".equals(st)) { badgeTxt = snap.personal ? "个人订阅" : "游客在线"; badgeBg = pal.greenTint; badgeFg = pal.green; }
         else if ("NeedCode".equals(st) || "WaitingApproval".equals(st)) { badgeTxt = "需验证"; badgeBg = pal.orangeTint; badgeFg = pal.orange; }
         else if ("Authenticating".equals(st)) { badgeTxt = "验证中"; badgeBg = pal.accentTint; badgeFg = pal.accent; }
         else if ("LoggingOn".equals(st)) { badgeTxt = "登录中"; badgeBg = pal.accentTint; badgeFg = pal.accent; }
-        else if ("SignedOut".equals(st)) { badgeTxt = "待登录"; badgeBg = pal.accentTint; badgeFg = pal.accent; }
+        else if ("SignedOut".equals(st)) { badgeTxt = snap.cooldown ? "冷却中" : snap.personal ? "待扫码" : "未连接"; badgeBg = pal.accentTint; badgeFg = pal.accent; }
         else { badgeTxt = "连接中"; badgeBg = pal.accentTint; badgeFg = pal.accent; }
 
         if (wsAuthBadge != null)
@@ -6735,7 +6545,7 @@ public final class LauncherActivity extends Activity
             wsAuthBadge.setBackground(LauncherUi.roundRect(this, badgeBg, 0, 99f));
         }
 
-        String authFp = svcRunning + "|" + st + "|" + snap.account + "|" + snap.qrUrl + "|"
+        String authFp = svcRunning + "|" + snap.personal + "|" + snap.cooldown + "|" + st + "|" + snap.account + "|" + snap.qrUrl + "|"
             + snap.codePrompt + "|" + snap.connectPhase + "|" + snap.message;
         boolean editingAuth = (getCurrentFocus() instanceof EditText) && isViewDescendantOf(getCurrentFocus(), wsAuthBodySlot);
         boolean stateChanged = !st.equals(lastWsAuthState);
@@ -6754,7 +6564,7 @@ public final class LauncherActivity extends Activity
         wsQueue.show(showQueue);
         WorkshopQueuePresentation.Counts counts = new WorkshopQueuePresentation.Counts(snap);
         wsNavigation.bind(pal, compactWsPane, counts, svcRunning, st);
-        wsBrowser.show(compactWsPane, snap, "Online".equals(st));
+        wsBrowser.show(compactWsPane, snap, svcRunning && snap.valid && snap.guestOnline);
         if (!showQueue) return;
 
         // 4. Queue Header / Toolbar / Filter Chips / Status / ListView
@@ -6768,12 +6578,12 @@ public final class LauncherActivity extends Activity
         if (!svcRunning)
         {
             TextView intro = LauncherUi.text(this,
-                "Steam 创意工坊独立后台进程 (:workshop)：\n• 支持手机 Steam 扫码 / 账密 + 5 位离线令牌码登录（记住登录态）\n• 支持显示模组 16:9 缩略图、简介、版本标签与单选重试\n• 内置 WS-443 直连优化、区域节点与系统/手动代理切换\n• 下载完自动运行 ModPrep v16 预编译并刷新模组库",
+                "游客可浏览公开模组并尝试下载。个人账号仅用于读取订阅，下载权限由 Steam 决定。",
                 12f, pal.secondary, false);
             intro.setLineSpacing(LauncherUi.dp(this, 3.5f), 1f);
             authBody.addView(intro);
             authBody.addView(LauncherUi.vGap(this, 12));
-            authBody.addView(LauncherUi.goldButton(this, pal, "启动工坊服务并连接 Steam", new View.OnClickListener()
+            authBody.addView(LauncherUi.goldButton(this, pal, "以游客身份连接", new View.OnClickListener()
             {
                 @Override public void onClick(View v) { startWorkshopService(); }
             }));
@@ -6783,10 +6593,35 @@ public final class LauncherActivity extends Activity
                 authBody.addView(LauncherUi.text(this, "上次状态：" + snap.message, 11.5f, pal.orange, false));
             }
         }
+        else if (!snap.personal && ("Online".equals(st) || "SignedOut".equals(st) || "Off".equals(st)))
+        {
+            boolean ready = "Online".equals(st);
+            authBody.addView(LauncherUi.text(this, ready ? "游客模式" : "游客连接不可用", 16f, pal.label, true));
+            authBody.addView(LauncherUi.vGap(this, 6));
+            authBody.addView(LauncherUi.text(this, "公开模组使用独立匿名连接。若 Steam 拒绝下载，请从电脑导入模组包。",
+                    12f, pal.secondary, false));
+            authBody.addView(LauncherUi.vGap(this, 12));
+            LinearLayout actions = LauncherUi.row(this);
+            if (ready && !snap.cooldown) {
+                actions.addView(LauncherUi.tintedButton(this, pal, "连接个人订阅", v ->
+                    LauncherUi.showAppleDialog(this, "连接 Steam 个人账号",
+                        "使用第三方客户端登录存在账号风险。仅用于查询订阅，优先使用设备上的加密登录记录，否则需扫码。下载仍使用游客连接。",
+                        null, "继续", false, () -> sendWsSimpleCmd("personal_login"), "取消", null)));
+            } else if (!snap.cooldown) {
+                actions.addView(LauncherUi.tintedButton(this, pal, "重新连接", v -> sendWsSimpleCmd("switch_node")));
+            }
+            actions.addView(LauncherUi.hGap(this, 8));
+            actions.addView(LauncherUi.neutralButton(this, pal, "停止服务", v -> stopWorkshopService()));
+            authBody.addView(scrollWrap(actions));
+            authBody.addView(LauncherUi.vGap(this, 8));
+            authBody.addView(LauncherUi.neutralButton(this, pal, "清除个人登录记录", v ->
+                LauncherUi.showAppleDialog(this, "清除登录记录", "下次连接订阅时需重新扫码。", null,
+                        "清除", true, () -> sendWsSimpleCmd("sign_out"), "取消", null)));
+        }
         else if ("Online".equals(st))
         {
             authBody.addView(LauncherUi.text(this, "当前账号：" + (!snap.account.isEmpty() ? snap.account : "Steam 用户"), 14f, pal.label, true));
-            TextView onlineHint = LauncherUi.text(this, "凭据已加密保存；支持一键读取全量订阅与检查已装更新。", 11.5f, pal.secondary, false);
+            TextView onlineHint = LauncherUi.text(this, "个人账号只读取订阅，模组下载继续使用游客连接。", 11.5f, pal.secondary, false);
             onlineHint.setPadding(0, LauncherUi.dp(this, 4), 0, LauncherUi.dp(this, 10));
             authBody.addView(onlineHint);
 
@@ -6806,7 +6641,7 @@ public final class LauncherActivity extends Activity
             LinearLayout r2 = LauncherUi.row(this);
             r2.addView(LauncherUi.neutralButton(this, pal, "退出登录", new View.OnClickListener()
             {
-                @Override public void onClick(View v) { sendWsSimpleCmd("sign_out"); toast("已注销 Steam 登录态"); }
+                @Override public void onClick(View v) { sendWsSimpleCmd("sign_out"); toast("正在退出个人账号"); }
             }));
             r2.addView(LauncherUi.hGap(this, 6));
             r2.addView(LauncherUi.destructiveButton(this, pal, "关闭后台服务", new View.OnClickListener()
@@ -6815,109 +6650,9 @@ public final class LauncherActivity extends Activity
             }));
             authBody.addView(scrollWrap(r2));
         }
-        else if ("NeedCode".equals(st))
+        else if (snap.personal && snap.cooldown)
         {
-            authBody.addView(LauncherUi.text(this, !snap.codePrompt.isEmpty() ? snap.codePrompt : "请输入 Steam Guard 令牌验证码：", 13f, pal.label, true));
-            TextView codeTip = LauncherUi.text(this,
-                "单手机用法：点下方「打开 Steam App」→ 令牌 →「显示 Steam 令牌代码」，记住或复制 5 位动态码切回输入（离线可用，不依赖推送）。",
-                11.5f, pal.secondary, false);
-            codeTip.setLineSpacing(LauncherUi.dp(this, 3f), 1f);
-            codeTip.setPadding(0, LauncherUi.dp(this, 5), 0, LauncherUi.dp(this, 8));
-            authBody.addView(codeTip);
-
-            final EditText etCode = LauncherUi.input(this, pal, "5 位令牌或邮箱验证码", wsDraftCode, false);
-            etCode.setInputType(android.text.InputType.TYPE_CLASS_TEXT
-                | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-                | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-            attachDraftWatcher(etCode, new DraftSink()
-            {
-                @Override public void accept(String v) { wsDraftCode = v; }
-            });
-            authBody.addView(etCode, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            authBody.addView(LauncherUi.vGap(this, 10));
-            LinearLayout cr = LauncherUi.row(this);
-            cr.addView(LauncherUi.goldButton(this, pal, "提交验证码", new View.OnClickListener()
-            {
-                @Override public void onClick(View v)
-                {
-                    String c = etCode.getText().toString().trim();
-                    if (c.isEmpty()) { toast("请输入验证码"); return; }
-                    clearFocusAndHideKeyboard(etCode);
-                    try
-                    {
-                        org.json.JSONObject o = new org.json.JSONObject();
-                        o.put("cmd", "submit_code");
-                        o.put("code", c);
-                        LauncherBackend.sendWorkshopCommand(LauncherActivity.this, o);
-                        wsDraftCode = "";
-                        toast("正在校验令牌验证码…");
-                    }
-                    catch (Throwable ignored) {}
-                }
-            }));
-            cr.addView(LauncherUi.hGap(this, 6));
-            cr.addView(LauncherUi.tintedButton(this, pal, "打开 Steam App", new View.OnClickListener()
-            {
-                @Override public void onClick(View v) { openSteamAuthenticatorApp(); }
-            }));
-            cr.addView(LauncherUi.hGap(this, 6));
-            cr.addView(LauncherUi.neutralButton(this, pal, "返回", new View.OnClickListener()
-            {
-                @Override public void onClick(View v) { clearFocusAndHideKeyboard(etCode); sendWsSimpleCmd("restart_auth"); }
-            }));
-            authBody.addView(scrollWrap(cr));
-        }
-        else if ("WaitingApproval".equals(st))
-        {
-            authBody.addView(LauncherUi.text(this, "等待手机 Steam App 确认登录…", 14f, pal.label, true));
-            TextView wHint = LauncherUi.text(this,
-                "请在手机 Steam App 中点击批准；若一直收不到推送弹窗，可直接点「改输 5 位动态码」。",
-                12f, pal.secondary, false);
-            wHint.setLineSpacing(LauncherUi.dp(this, 3f), 1f);
-            wHint.setPadding(0, LauncherUi.dp(this, 6), 0, LauncherUi.dp(this, 10));
-            authBody.addView(wHint);
-            LinearLayout wr = LauncherUi.row(this);
-            wr.addView(LauncherUi.tintedButton(this, pal, "打开 Steam App", new View.OnClickListener()
-            {
-                @Override public void onClick(View v) { openSteamAuthenticatorApp(); }
-            }));
-            wr.addView(LauncherUi.hGap(this, 6));
-            wr.addView(LauncherUi.goldButton(this, pal, "改输 5 位动态码", new View.OnClickListener()
-            {
-                @Override public void onClick(View v) { sendWsSimpleCmd("switch_to_code"); toast("正在切换为 5 位动态码验证…"); }
-            }));
-            wr.addView(LauncherUi.hGap(this, 6));
-            wr.addView(LauncherUi.neutralButton(this, pal, "取消返回", new View.OnClickListener()
-            {
-                @Override public void onClick(View v) { sendWsSimpleCmd("restart_auth"); }
-            }));
-            authBody.addView(scrollWrap(wr));
-        }
-        else if ("Authenticating".equals(st))
-        {
-            String authPhase = !snap.connectPhase.isEmpty() ? snap.connectPhase : "正在向 Steam 验证账号密码…";
-            authBody.addView(LauncherUi.text(this, authPhase, 13.5f, pal.label, true));
-            TextView authSub = LauncherUi.text(this,
-                "验证通过后会自动进入令牌验证；若 15 秒无响应会自动超时并标记异常节点。",
-                11.5f, pal.secondary, false);
-            authSub.setLineSpacing(LauncherUi.dp(this, 3f), 1f);
-            authSub.setPadding(0, LauncherUi.dp(this, 6), 0, LauncherUi.dp(this, 10));
-            authBody.addView(authSub);
-            LinearLayout ar = LauncherUi.row(this);
-            ar.addView(LauncherUi.neutralButton(this, pal, "取消返回", new View.OnClickListener()
-            {
-                @Override public void onClick(View v) { sendWsSimpleCmd("restart_auth"); }
-            }));
-            ar.addView(LauncherUi.hGap(this, 8));
-            ar.addView(LauncherUi.tintedButton(this, pal, getWsAccelPref() ? "换节点重连" : "重新连接", new View.OnClickListener()
-            {
-                @Override public void onClick(View v)
-                {
-                    sendWsSimpleCmd("switch_node");
-                    toast(getWsAccelPref() ? "正在切换至下一个高速节点…" : "正在重新连接 Steam（未启用加速）…");
-                }
-            }));
-            authBody.addView(scrollWrap(ar));
+            authBody.addView(LauncherUi.neutralButton(this, pal, "返回游客", v -> sendWsSimpleCmd("back_to_guest")));
         }
         else if ("SignedOut".equals(st))
         {
@@ -6970,78 +6705,11 @@ public final class LauncherActivity extends Activity
             authBody.addView(qrBox);
             authBody.addView(LauncherUi.vGap(this, 10));
 
-            authBody.addView(LauncherUi.text(this, "单手机推荐 · Steam 账号密码登录：", 12f, pal.secondary, true));
-            authBody.addView(LauncherUi.vGap(this, 6));
-            final EditText etUser = LauncherUi.input(this, pal, "Steam 账号名", wsDraftAccount, false);
-            attachDraftWatcher(etUser, new DraftSink()
-            {
-                @Override public void accept(String v) { wsDraftAccount = v; }
-            });
-            authBody.addView(etUser, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            authBody.addView(LauncherUi.vGap(this, 8));
-
-            final EditText etPass = LauncherUi.input(this, pal, "Steam 密码（仅本次使用，不落盘）", wsDraftPassword, true);
-            attachDraftWatcher(etPass, new DraftSink()
-            {
-                @Override public void accept(String v) { wsDraftPassword = v; }
-            });
-            authBody.addView(etPass, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            authBody.addView(LauncherUi.vGap(this, 8));
-
-            authBody.addView(LauncherUi.text(this, "令牌验证方式：", 11.5f, pal.secondary, true));
-            authBody.addView(LauncherUi.vGap(this, 4));
-            LinearLayout modeSeg = LauncherUi.segmentedControl(
-                this,
-                pal,
-                new String[] { "5 位动态码(单机推荐)", "App 一键批准" },
-                new String[] { "code", "approve" },
-                wsPreferCode ? "code" : "approve",
-                true,
-                new LauncherUi.SegmentListener()
-                {
-                    @Override public void onSelect(String value)
-                    {
-                        wsPreferCode = "code".equals(value);
-                    }
-                }
-            );
-            authBody.addView(modeSeg, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            authBody.addView(LauncherUi.vGap(this, 10));
-
-            LinearLayout pr = LauncherUi.row(this);
-            pr.addView(LauncherUi.primaryButton(this, pal, "账密登录", new View.OnClickListener()
-            {
-                @Override public void onClick(View v)
-                {
-                    String u = etUser.getText().toString().trim();
-                    String pw = etPass.getText().toString();
-                    if (u.isEmpty() || pw.isEmpty()) { toast("请输入账号与密码"); return; }
-                    clearFocusAndHideKeyboard(etPass);
-                    try
-                    {
-                        org.json.JSONObject o = new org.json.JSONObject();
-                        o.put("cmd", "login_password");
-                        o.put("account", u);
-                        o.put("password", pw);
-                        o.put("preferCode", wsPreferCode);
-                        LauncherBackend.sendWorkshopCommand(LauncherActivity.this, o);
-                        wsDraftPassword = "";
-                        toast(wsPreferCode ? "正在验证账号，稍后输入 5 位令牌码…" : "正在验证账号，请在 Steam App 中批准…");
-                    }
-                    catch (Throwable ignored) {}
-                }
-            }));
-            pr.addView(LauncherUi.hGap(this, 6));
-            pr.addView(LauncherUi.neutralButton(this, pal, "刷新二维码", new View.OnClickListener()
-            {
-                @Override public void onClick(View v) { clearFocusAndHideKeyboard(etPass); sendWsSimpleCmd("restart_auth"); }
-            }));
-            pr.addView(LauncherUi.hGap(this, 6));
-            pr.addView(LauncherUi.destructiveButton(this, pal, "停止", new View.OnClickListener()
-            {
-                @Override public void onClick(View v) { stopWorkshopService(); }
-            }));
-            authBody.addView(scrollWrap(pr));
+            LinearLayout options = LauncherUi.row(this);
+            options.addView(LauncherUi.tintedButton(this, pal, "刷新二维码", v -> sendWsSimpleCmd("restart_auth")));
+            options.addView(LauncherUi.hGap(this, 8));
+            options.addView(LauncherUi.neutralButton(this, pal, "返回游客", v -> sendWsSimpleCmd("back_to_guest")));
+            authBody.addView(scrollWrap(options));
         }
         else
         {
@@ -7064,7 +6732,11 @@ public final class LauncherActivity extends Activity
             {
                 @Override public void onClick(View v) { stopWorkshopService(); }
             }));
-            authBody.addView(cr);
+            if (snap.personal) {
+                cr.addView(LauncherUi.hGap(this, 8));
+                cr.addView(LauncherUi.neutralButton(this, pal, "返回游客", v -> sendWsSimpleCmd("back_to_guest")));
+            }
+            authBody.addView(scrollWrap(cr));
         }
 
         if (svcRunning && !snap.message.isEmpty())
@@ -7150,7 +6822,7 @@ public final class LauncherActivity extends Activity
             WorkshopViews.Row h = (WorkshopViews.Row) root.getTag();
 
             final boolean isBusyItem = "Downloading".equals(it.state) || "Installing".equals(it.state) || "Queued".equals(it.state);
-            final boolean svcOnline = isProcessRunning(":workshop") && wsSnapshot != null && wsSnapshot.valid && "Online".equals(wsSnapshot.sessionState);
+            final boolean svcOnline = isProcessRunning(":workshop") && wsSnapshot != null && wsSnapshot.valid && wsSnapshot.guestOnline;
             final boolean daemonBusy = wsSnapshot != null && wsSnapshot.busy;
 
             h.chk.setText(it.selected ? "✓" : "");
@@ -7348,7 +7020,7 @@ public final class LauncherActivity extends Activity
 
         LinearLayout footer = LauncherUi.row(this);
         footer.setPadding(LauncherUi.dp(this, 14), LauncherUi.dp(this, 10), LauncherUi.dp(this, 14), LauncherUi.dp(this, 10));
-        final boolean svcOnline = isProcessRunning(":workshop") && wsSnapshot != null && wsSnapshot.valid && "Online".equals(wsSnapshot.sessionState);
+        final boolean svcOnline = isProcessRunning(":workshop") && wsSnapshot != null && wsSnapshot.valid && wsSnapshot.guestOnline;
         final boolean isBusyItem = "Downloading".equals(item.state) || "Installing".equals(item.state) || "Queued".equals(item.state);
         if (svcOnline && !isBusyItem)
         {
@@ -7673,6 +7345,7 @@ public final class LauncherActivity extends Activity
         {
             org.json.JSONObject o = new org.json.JSONObject();
             o.put("cmd", cmd);
+            if ("personal_login".equals(cmd)) o.put("expires", System.currentTimeMillis() + 15000L);
             LauncherBackend.sendWorkshopCommand(this, o);
         }
         catch (Throwable ignored) {}
@@ -7693,7 +7366,10 @@ public final class LauncherActivity extends Activity
             i.putExtra("safe", LauncherBackend.isMediaTekOrMaliDevice(this));
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
             else startService(i);
-            if (!silent) toast("正在启动独立工坊服务 (:workshop)…");
+            if (!silent) {
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("guestWorkshopEnabled", true).apply();
+                toast("正在连接工坊…");
+            }
             uiHandler.removeCallbacks(workshopPollTicker);
             uiHandler.postDelayed(workshopPollTicker, 400L);
             if (!silent)
@@ -7716,7 +7392,7 @@ public final class LauncherActivity extends Activity
             File mob = LauncherBackend.mobileTxtFile(this);
             String val = LauncherBackend.getKv(mob, "workshopUpdates", "1");
             if ("0".equals(val) || "false".equalsIgnoreCase(val)) return;
-            if (!LauncherBackend.hasRememberedSteamLogin(this)) return;
+            if (!getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("guestWorkshopEnabled", false)) return;
             String today = new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new java.util.Date());
             SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
             if (today.equals(sp.getString("ws_auto_check_day", ""))) return;
@@ -7741,6 +7417,8 @@ public final class LauncherActivity extends Activity
             Intent i = new Intent(this, WorkshopService.class);
             i.setAction(WorkshopService.ACTION_STOP);
             startService(i);
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("guestWorkshopEnabled", false).apply();
+            wsAutoUpdateCheckPending = false;
             toast("正在关闭后台工坊服务…");
         }
         catch (Throwable ignored) {}
@@ -11608,7 +11286,7 @@ public final class LauncherActivity extends Activity
         final ModWorkshop.Target target = writable && "steam".equals(binding.optString("kind")) ?
             new ModWorkshop.Target(m.packageId,m.name,binding.optString("steamId")) : localTarget;
         final List<ModWorkshop.Target> missing = ModWorkshop.missingForMod(m, local);
-        LauncherUi.showModInspectorSheet(this, m, detail,
+        ModInspectorDialog.show(this, m, detail,
             target == null ? null : () -> searchFromMods(java.util.Collections.singletonList(target), false, m.absPath),
             missing.size(), () -> searchFromMods(missing, true, m.absPath),
             target==null ? null : () -> openModSources(m,java.util.Collections.singletonList(target),false,binding),

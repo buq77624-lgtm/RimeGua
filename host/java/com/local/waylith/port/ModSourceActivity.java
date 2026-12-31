@@ -230,7 +230,7 @@ public final class ModSourceActivity extends Activity {
             start.addView(text(this,"添加第一个模组源",21,p.label,true));
             if (!targets.isEmpty()) start.addView(text(this,"导入后继续搜索 · "+targets.get(targetIndex).label(),13,p.accent,true));
             start.addView(vGap(this,10));
-            TextView desc=text(this,"从本地文件或 HTTPS 链接导入 providers.json。可浏览 Git 和 ZIP 模组，按需安装并检查更新。",14,p.secondary,false);
+            TextView desc=text(this,"导入 providers.json v1 清单（最多 5 MB、5,000 项）。导入后可搜索模组，确认安装时才下载。",14,p.secondary,false);
             desc.setGravity(Gravity.CENTER);
             desc.setLineSpacing(d(3),1f);
             start.addView(desc);
@@ -342,6 +342,34 @@ public final class ModSourceActivity extends Activity {
         }
     }
 
+    private final ExecutorService previews=Executors.newSingleThreadExecutor();
+
+    private void webLink(LinearLayout box, String title, String address) {
+        if (address.isEmpty()) return;
+        Uri uri=Uri.parse(address);
+        box.addView(button(title+" · "+uri.getHost()+" ↗",v->{
+            try { startActivity(new Intent(Intent.ACTION_VIEW,uri).addCategory(Intent.CATEGORY_BROWSABLE)); }
+            catch (ActivityNotFoundException | SecurityException ex) {
+                TextView copy=text(this,address,13,p.label,false);
+                copy.setTextIsSelectable(true);
+                showAppleDialog(this,"无法打开浏览器","长按复制网址",copy,"关闭",false,()->{},null,null);
+            }
+        }));
+    }
+
+    private static android.graphics.Bitmap decodePreview(byte[] bytes) {
+        android.graphics.BitmapFactory.Options o=new android.graphics.BitmapFactory.Options();
+        o.inJustDecodeBounds=true;
+        android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length,o);
+        int edge=Math.max(o.outWidth,o.outHeight);
+        if (o.outWidth<1 || o.outHeight<1 || edge>8192 ||
+                !("image/png".equals(o.outMimeType) || "image/jpeg".equals(o.outMimeType))) return null;
+        o.inJustDecodeBounds=false;
+        o.inSampleSize=1;
+        while(edge/o.inSampleSize>768) o.inSampleSize*=2;
+        return android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length,o);
+    }
+
     private void detail(Entry e) {
         String state=library.state(e);
         JSONObject old=library.owned.get(e.name);
@@ -353,15 +381,18 @@ public final class ModSourceActivity extends Activity {
             (e.modId.isEmpty() ? "" : "\nID  "+e.modId)+
             (e.depends.isEmpty() ? "" : "\n前置  "+TextUtils.join("、",e.depends))+"\n\n"+e.description;
         LinearLayout extras=col();
-        if (!e.info.isEmpty()) {
-            try {
-                ModSources.https(e.info);
-                extras.addView(button("在浏览器查看介绍",v->{
-                    try { startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(e.info))); }
-                    catch (ActivityNotFoundException ex) { notice("无法打开链接","未找到浏览器"); }
-                }));
-            } catch (Exception ignored) {}
-        }
+        java.io.File local=old==null ? null : LauncherBackend.findModPreviewImage(library.destination(e));
+        String address=e.previewAddress();
+        ImageView image=new ImageView(this);
+        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        image.setVisibility(View.GONE);
+        extras.addView(image,new LinearLayout.LayoutParams(MATCH_PARENT,dp(this,140)));
+        TextView preview=button(local!=null ? "查看本地封面" : "加载封面 · "+Uri.parse(address).getHost(),null);
+        if (local!=null || !address.isEmpty()) extras.addView(preview);
+        webLink(extras,"介绍页",e.introduction());
+        if (!e.homepage().equals(e.introduction())) webLink(extras,"项目主页",e.homepage());
+        if (e.homepage().isEmpty() && e.introduction().isEmpty())
+            extras.addView(text(this,"仅提供 ZIP 下载地址，未提供介绍页",12,p.secondary,false));
         boolean pending=old!=null && old.optBoolean("pending");
         boolean different="来源变更".equals(state);
         String label=state.equals("其他来源") || different ? null : old==null ? "安装" :
@@ -383,8 +414,40 @@ public final class ModSourceActivity extends Activity {
             history=button("历史版本 · "+backups.size(),null);
             extras.addView(history);
         }
-        android.app.Dialog dialog=showAppleDialog(this,e.title,note,extras.getChildCount()==0 ? null : extras,
+        TextView details=text(this,note,13,p.secondary,false);
+        details.setTextIsSelectable(true);
+        details.setPadding(0,dp(this,10),0,0);
+        extras.addView(details);
+        android.app.Dialog dialog=showAppleDialog(this,e.title,"",extras,
             label,false,()->{ if (bind) bind(e); else confirm(Collections.singletonList(e)); },"关闭",null);
+        SourceNetwork net=new SourceNetwork(LauncherBackend.buildJavaProxy(getIntent().getStringExtra("proxy")),ignored->{});
+        dialog.setOnDismissListener(d->net.cancel());
+        preview.setOnClickListener(v->{
+            preview.setEnabled(false);
+            preview.setText("读取封面…");
+            previews.execute(()->{
+                android.graphics.Bitmap decoded=null;
+                try {
+                    net.check();
+                    if (local==null) decoded=decodePreview(net.preview(e));
+                    else try (java.io.InputStream in=new java.io.FileInputStream(local)) {
+                        decoded=decodePreview(net.local(in).bytes);
+                    }
+                } catch (Exception ignored) {}
+                final android.graphics.Bitmap result=decoded;
+                runOnUiThread(()->{
+                    if (isDestroyed() || isFinishing() || !dialog.isShowing()) return;
+                    if (result==null) {
+                        preview.setText("暂无可用封面 · 重试");
+                        preview.setEnabled(true);
+                    } else {
+                        preview.setVisibility(View.GONE);
+                        image.setImageBitmap(result);
+                        image.setVisibility(View.VISIBLE);
+                    }
+                });
+            });
+        });
         if (history!=null) history.setOnClickListener(v->{ dialog.dismiss(); history(e,backups); });
     }
 
@@ -482,6 +545,8 @@ public final class ModSourceActivity extends Activity {
             try (Cursor cursor=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)) {
                 if (cursor!=null && cursor.moveToFirst() && !cursor.isNull(0)) name=cursor.getString(0);
             }
+            if (name != null && name.toLowerCase(Locale.ROOT).endsWith(".zip"))
+                throw new java.io.IOException("这里需要 providers.json 清单。模组 ZIP 请在模组管理中导入。");
             SourceNetwork.Result file=net.local(getContentResolver().openInputStream(uri));
             preferred=library.save(SourceLibrary.id(uri.toString()),name,"",file);
             return "";
@@ -490,7 +555,7 @@ public final class ModSourceActivity extends Activity {
     private void url() {
         EditText field=input(this,p,"https://…/providers.json","",false);
         field.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
-        showAppleDialog(this,"从链接导入","使用 HTTPS 直链。列表刷新不会自动安装或更新。",field,"读取列表",false,
+        showAppleDialog(this,"从链接导入","请粘贴 providers.json 的 HTTPS 文件直链，不能使用仓库首页或模组 ZIP 链接。",field,"读取列表",false,
             ()->downloadList(field.getText().toString().trim()),"取消",null);
     }
     private void downloadList(String url) {
@@ -584,6 +649,7 @@ public final class ModSourceActivity extends Activity {
     }
     @Override protected void onDestroy() {
         if (task!=null) task.cancel();
+        previews.shutdownNow();
         worker.shutdown();
         super.onDestroy();
     }

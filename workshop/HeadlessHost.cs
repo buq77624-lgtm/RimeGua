@@ -231,6 +231,8 @@ namespace PortWorkshop
 	{
 		private static string ipcDir;
 		private static string stateFile;
+		private static bool personalMode;
+		private static string accountNotice = "";
 		private static WorkshopQueue queue;
 		private static volatile bool shutdownRequested;
 
@@ -290,6 +292,7 @@ namespace PortWorkshop
 
 			try
 			{
+				Personal.Stop();
 				Session.Stop();
 			}
 			catch (Exception)
@@ -355,36 +358,31 @@ namespace PortWorkshop
 								Session.Start();
 								break;
 							case "disconnect":
+								personalMode = false;
+								Personal.Stop();
 								Session.Stop();
 								break;
+							case "personal_login":
+								if (Session.Online && !personalMode && !SteamAccess.Blocked(Session.PrivateDir)
+									&& SteamAccess.FreshRequest(GetStr(root,"expires"), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
+								{
+									accountNotice = "";
+									personalMode = true;
+									Personal.Start();
+								}
+								break;
 							case "restart_auth":
-								Session.Restart();
+								if (SteamAccess.Blocked(Session.PrivateDir)) break;
+								if (personalMode) Personal.Restart();
+								else Session.Start();
 								break;
-							case "login_password":
-								{
-									string acc = GetStr(root, "account");
-									string pwd = GetStr(root, "password");
-									bool preferCode = root.TryGetProperty("preferCode", out JsonElement pcEl) && pcEl.ValueKind == JsonValueKind.True;
-									if (!string.IsNullOrWhiteSpace(acc) && !string.IsNullOrEmpty(pwd))
-									{
-										Session.SignInWithPassword(acc, pwd, preferCode);
-									}
-								}
-								break;
-							case "switch_to_code":
-								Session.SwitchApprovalToCode();
-								break;
-							case "submit_code":
-								{
-									string code = GetStr(root, "code");
-									if (!string.IsNullOrWhiteSpace(code))
-									{
-										Session.SubmitCode(code);
-									}
-								}
-								break;
+							case "back_to_guest":
 							case "sign_out":
-								Session.SignOut();
+								personalMode = false;
+								Personal.Stop();
+								accountNotice = cmd == "sign_out"
+									? (Personal.ForgetLogin() ? "已清除个人登录记录" : "无法确认登录记录已清除，请重启工坊后重试")
+									: "";
 								break;
 							case "replace_bound":
                                 if (Session.OnlineUser==0 || Downloads.Busy) Downloads.Status="请先登录并等待当前工坊任务结束";
@@ -430,7 +428,9 @@ namespace PortWorkshop
 								Downloads.ClearResume();
 								break;
 							case "switch_node":
-								Session.SwitchNodeAndReconnect();
+								accountNotice = "";
+								if (personalMode && Session.Online) Personal.SwitchNodeAndReconnect();
+								else Session.SwitchNodeAndReconnect();
 								break;
 							case "apply_net_config":
 								{
@@ -441,6 +441,7 @@ namespace PortWorkshop
 									bool reconnect = !root.TryGetProperty("reconnect", out JsonElement recEl) || recEl.GetBoolean();
 									SaveNetConfig(ipcDir, netMode, cellId, proxyUrl, concurrency);
 									Session.ApplyNetworkConfig(netMode, cellId, proxyUrl, concurrency, reconnect);
+								Personal.ApplyNetworkConfig(netMode, cellId, proxyUrl, concurrency, personalMode && reconnect);
 								}
 								break;
 							case "cancel_downloads":
@@ -516,6 +517,7 @@ namespace PortWorkshop
 				string proxyUrl = GetStr(root, "proxyUrl");
 				int concurrency = GetInt(root, "concurrency", 8);
 				Session.ApplyNetworkConfig(netMode, cellId, proxyUrl, concurrency, reconnect: false);
+				Personal.ApplyNetworkConfig(netMode, cellId, proxyUrl, concurrency, reconnect: false);
 			}
 			catch (Exception e)
 			{
@@ -587,8 +589,9 @@ namespace PortWorkshop
 		{
 			try
 			{
-				SessionState st = Session.State;
-				string qrUrl = st == SessionState.SignedOut ? (Session.QrUrl ?? "") : "";
+				bool personal = personalMode;
+				SessionState st = personal ? Personal.State : Session.State;
+				string qrUrl = personal && st == SessionState.SignedOut ? (Personal.QrUrl ?? "") : "";
 				UpdateQrCache(qrUrl);
 
 				List<Item> items = Downloads.Snapshot();
@@ -600,8 +603,11 @@ namespace PortWorkshop
 				{
 					w.WriteStartObject();
 					w.WriteString("sessionState", st.ToString());
-					w.WriteString("account", Session.Account ?? "");
-					w.WriteString("message", Session.Message ?? "");
+					w.WriteBoolean("personal", personal);
+					w.WriteBoolean("guestOnline", Session.Online);
+					w.WriteBoolean("cooldown", SteamAccess.Blocked(Session.PrivateDir));
+					w.WriteString("account", personal ? Personal.Account : Session.Account);
+					w.WriteString("message", SteamAccess.Blocked(Session.PrivateDir) ? "Steam 登录限流，冷却最长 30 分钟" : personal ? Personal.Message : accountNotice != "" ? accountNotice : Session.Message);
 					w.WriteString("codePrompt", Session.CodePrompt ?? "");
 					w.WriteString("qrUrl", qrUrl);
 					w.WriteNumber("qrSize", cachedQrSize);
@@ -610,7 +616,7 @@ namespace PortWorkshop
 					w.WriteString("status", Downloads.Status ?? "");
 					w.WriteBoolean("shuttingDown", shutdownRequested);
 					w.WriteNumber("updatedAt", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-					w.WriteString("connectPhase", Session.ConnectPhase ?? "");
+					w.WriteString("connectPhase", (personal ? Personal.ConnectPhase : Session.ConnectPhase) ?? "");
 					w.WriteString("connectedHost", Session.ConnectedHost ?? "");
 					w.WriteNumber("connectedPingMs", Session.ConnectedPingMs);
 					w.WriteString("cdnHost", Session.ActiveCdnHost ?? "");

@@ -38,6 +38,13 @@ public final class ModSourcesTest {
         return SourceArchive.extract(zip,dest(root),"",()->{});
     }
     public static void main(String[] args) throws Exception {
+        ModSources.Entry page=new ModSources.Entry("demo",entry("test").put("subdir","Some Mod"));
+        check(page.homepage().equals("https://github.com/Test/Case"));
+        check(page.previewAddress().equals("https://raw.githubusercontent.com/Test/Case/HEAD/Some%20Mod/About/Preview.png"));
+        check(page.introduction().isEmpty());
+        ModSources.Entry binary=new ModSources.Entry("demo",entry("zip").put("type","zip")
+            .put("url","https://gitgud.io/api/v4/projects/123/packages/generic/a/latest/a.zip").put("info_url","http://example.org"));
+        check(binary.homepage().equals("https://gitgud.io/projects/123") && binary.previewAddress().isEmpty() && binary.introduction().isEmpty());
         JSONObject base=entry("base").put("mod_id","Author.Base").put("rimworld_versions",new JSONArray().put("1.7"));
         JSONObject dependent=entry("mod").put("depends",new JSONArray().put("author.base").put("base").put("external"));
         JSONObject group=new JSONObject().put("base",base).put("mod",dependent).put("off",entry("off").put("disabled",true));

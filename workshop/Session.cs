@@ -1,3 +1,7 @@
+#if HEADLESS_WORKSHOP
+global using Session = PortWorkshop.Connection<PortWorkshop.GuestIdentity>;
+global using Personal = PortWorkshop.Connection<PortWorkshop.AccountIdentity>;
+#endif
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -29,15 +33,17 @@ namespace PortWorkshop
 		Online,
 	}
 
-	/// <summary>
-	/// The connection to Steam (SteamKit2), on a thread of its own that runs SteamKit2's callbacks. Signing in is done
-	/// with Steam's own authentication: a QR code that the Steam app approves, or the account name and password, which
-	/// are used for this one sign-in and not kept. What is kept (in the app's private files, which no other app can
-	/// read) is the refresh token Steam hands out for a remembered sign-in, so that later sessions sign in by themselves;
-	/// signing out deletes it.
-	/// </summary>
+#if HEADLESS_WORKSHOP
+	internal sealed class GuestIdentity {}
+	internal sealed class AccountIdentity {}
+	// Closed types keep separate Steam clients, callback pumps and content tokens.
+	internal static class Connection<TIdentity>
+	{
+		private static readonly bool Guest = typeof(TIdentity) == typeof(GuestIdentity);
+#else
 	internal static class Session
 	{
+#endif
 		public const uint App = 294100;
 
 		private static SteamClient client;
@@ -61,18 +67,20 @@ namespace PortWorkshop
 		// The window (on the game's thread) and the update check (on a worker) may both be the first to connect.
 		private static readonly object starting = new object();
 		private static CancellationTokenSource authCancel;
-		private static TaskCompletionSource<string> codeSource;
 		private static long authOpSeq;
+#if !HEADLESS_WORKSHOP
+		private static TaskCompletionSource<string> codeSource;
 		private static volatile bool passwordAuthActive;
 		private static volatile string pendingAuthAccount;
 		private static volatile string pendingAuthPassword;
-		private static uint cellId;
 
 		private static void ClearPendingAuth()
 		{
 			pendingAuthAccount = null;
 			pendingAuthPassword = null;
 		}
+#endif
+		private static uint cellId;
 		private static byte[] depotKey;
 		private static List<Server> servers;
 
@@ -112,16 +120,25 @@ namespace PortWorkshop
 			("cmp2-iad1.steamserver.net", 443),
 		};
 
+#if HEADLESS_WORKSHOP
+		private static volatile string cachedPrivateDir;
+#endif
 		internal static string PrivateDir
 		{
 			get
 			{
+#if HEADLESS_WORKSHOP
+				if (cachedPrivateDir != null) return cachedPrivateDir;
+#endif
 				// Strip ":processSuffix" (e.g. ":workshop") so the launcher service shares files/steam/ with the main app.
 				string raw = File.ReadAllText("/proc/self/cmdline").Split('\0')[0].Trim();
 				int colon = raw.IndexOf(':');
 				string package = colon > 0 ? raw.Substring(0, colon) : raw;
 				string dir = Path.Combine("/data/data", package, "files", "steam");
 				Directory.CreateDirectory(dir);
+#if HEADLESS_WORKSHOP
+				cachedPrivateDir = dir;
+#endif
 				return dir;
 			}
 		}
@@ -378,6 +395,9 @@ namespace PortWorkshop
 		/// <summary>Connects (and signs in with the remembered token, if there is one). Idempotent.</summary>
 		public static void Start()
 		{
+#if HEADLESS_WORKSHOP
+			if (SteamAccess.Blocked(PrivateDir)) { BlockLogin(); return; }
+#endif
 			wanted = true;
 			Connect();
 			// Connected by the update check, which found no sign-in to use and asks for none: the window offers one.
@@ -399,6 +419,7 @@ namespace PortWorkshop
 			SteamConfiguration configuration = BuildConfiguration();
 			SteamClient created = new SteamClient(configuration);
 			client = created;
+
 			manager = new CallbackManager(created);
 			user = created.GetHandler<SteamUser>();
 			apps = created.GetHandler<SteamApps>();
@@ -676,6 +697,10 @@ namespace PortWorkshop
 
 		public static void SwitchNodeAndReconnect()
 		{
+#if HEADLESS_WORKSHOP
+			if (SteamAccess.Blocked(PrivateDir)) return;
+			if (Guest && !wanted) { wanted = true; if (!connected) { Connect(); return; } }
+#endif
 			if ("off".Equals(NetMode, StringComparison.OrdinalIgnoreCase))
 			{
 				// Acceleration is off: there is no selected node; just reconnect through Steam's own servers.
@@ -717,8 +742,10 @@ namespace PortWorkshop
 		{
 			wanted = false;
 			Interlocked.Increment(ref authOpSeq);
+#if !HEADLESS_WORKSHOP
 			passwordAuthActive = false;
 			ClearPendingAuth();
+#endif
 			CancelAuth();
 			if (client != null && connected && !checking)
 			{
@@ -755,18 +782,34 @@ namespace PortWorkshop
 				Disconnect();
 				return;
 			}
+
+#if HEADLESS_WORKSHOP
+			if (SteamAccess.Blocked(PrivateDir)) { BlockLogin(); return; }
+			if (Guest) {
+				Account = "游客";
+				State = SessionState.LoggingOn;
+				user.LogOnAnonymous();
+				return;
+			}
+#endif
 			if (TryReadLogin(out string account, out string token))
 			{
 				LogOn(account, token);
 			}
+#if !HEADLESS_WORKSHOP
 			else if (passwordAuthActive && State == SessionState.Authenticating)
 			{
 				ConnectPhase = "已连上 " + ConnectedHost + "，正在验证账号密码…";
 			}
+#endif
 			else
 			{
 				State = SessionState.SignedOut;
+#if HEADLESS_WORKSHOP
+				ConnectPhase = "已连上 Steam，等待扫码";
+#else
 				ConnectPhase = "已连上 Steam，等待扫码或账密登录";
+#endif
 				if (wanted)
 				{
 					StartQr();
@@ -806,7 +849,11 @@ namespace PortWorkshop
 			else
 			{
 				ConnectPhase = "";
+#if HEADLESS_WORKSHOP
+				State = !wanted && State == SessionState.SignedOut ? SessionState.SignedOut : SessionState.Off;
+#else
 				State = SessionState.Off;
+#endif
 			}
 		}
 
@@ -834,6 +881,9 @@ namespace PortWorkshop
 		{
 			if (callback.Result == EResult.OK)
 			{
+#if HEADLESS_WORKSHOP
+				if (!wanted) { Disconnect(); return; }
+#endif
 				logOnAttempts = 0;
 				wsConsecutiveFailures = 0;
 				cellId = PreferredCellId > 0 ? PreferredCellId : callback.CellID;
@@ -845,6 +895,16 @@ namespace PortWorkshop
 				return;
 			}
 			Log("sign-in refused: " + callback.Result + " / " + callback.ExtendedResult);
+
+#if HEADLESS_WORKSHOP
+			if (SteamAccess.Limit(callback.Result, PrivateDir)) { BlockLogin(); return; }
+			if (Guest) {
+				wanted = false;
+				State = SessionState.SignedOut;
+				Message = "Steam 未接受游客连接（" + callback.Result + "），未使用个人账号";
+				return;
+			}
+#endif
 			bool transient = callback.Result == EResult.TryAnotherCM || callback.Result == EResult.ServiceUnavailable || callback.Result == EResult.Busy || callback.Result == EResult.Timeout || callback.Result == EResult.Fail;
 			if (transient && logOnAttempts < 6 && TryReadLogin(out _, out _))
 			{
@@ -864,7 +924,11 @@ namespace PortWorkshop
 				State = SessionState.SignedOut;
 				return;
 			}
+#if HEADLESS_WORKSHOP
+			if (!transient && (callback.Result == EResult.InvalidPassword || callback.Result == EResult.Expired)) DeleteLogin();
+#else
 			DeleteLogin();
+#endif
 			Account = "";
 			State = SessionState.SignedOut;
 			Message = Texts.Say("Steam 没有接受登录（" + callback.Result + "），请重新登录。", "Steam did not accept the sign-in (" + callback.Result + "); please sign in again.");
@@ -905,6 +969,10 @@ namespace PortWorkshop
 
 		private static void LogOn(string account, string token)
 		{
+#if HEADLESS_WORKSHOP
+			if (Guest || !wanted || !connected) return;
+			if (SteamAccess.Blocked(PrivateDir)) { BlockLogin(); return; }
+#endif
 			Account = account;
 			State = SessionState.LoggingOn;
 			user.LogOn(new SteamUser.LogOnDetails
@@ -919,6 +987,7 @@ namespace PortWorkshop
 
 		// ---- signing in ----
 
+#if !HEADLESS_WORKSHOP
 		private static AuthSessionDetails Details(string account = null, string password = null, bool preferCode = false)
 		{
 			return new AuthSessionDetails
@@ -933,19 +1002,35 @@ namespace PortWorkshop
 			};
 		}
 
+#else
+		private static AuthSessionDetails Details() => new AuthSessionDetails
+		{
+			IsPersistentSession = true,
+			DeviceFriendlyName = "RimeGua (Android)",
+			ClientOSType = OsType,
+		};
+#endif
 		private static void CancelAuth()
 		{
 			authCancel?.Cancel();
 			authCancel = null;
+#if !HEADLESS_WORKSHOP
 			codeSource?.TrySetCanceled();
 			codeSource = null;
+#endif
 		}
 
 		/// <summary>A QR code for the Steam app to approve; it renews itself until it is used.</summary>
 		private static void StartQr()
 		{
+#if HEADLESS_WORKSHOP
+			if (Guest || !wanted) return;
+			if (SteamAccess.Blocked(PrivateDir)) { BlockLogin(); return; }
+#endif
 			long mySeq = Interlocked.Increment(ref authOpSeq);
+#if !HEADLESS_WORKSHOP
 			passwordAuthActive = false;
+#endif
 			CancelAuth();
 			if (!connected)
 			{
@@ -967,7 +1052,11 @@ namespace PortWorkshop
 						QrUrl = "";
 						if (State == SessionState.SignedOut)
 						{
+#if HEADLESS_WORKSHOP
+							Message = Texts.Say("二维码请求超时，请刷新或更换节点。", "QR code timed out. Refresh it or switch nodes.");
+#else
 							Message = Texts.Say("获取登录二维码超时（15 秒无响应），可直接使用下方账密登录或点击「换节点重连」。", "QR code timed out (15s); use password login or switch node.");
+#endif
 						}
 						return;
 					}
@@ -975,8 +1064,13 @@ namespace PortWorkshop
 					if (cancel.IsCancellationRequested || Interlocked.Read(ref authOpSeq) != mySeq) return;
 					QrUrl = session.ChallengeURL;
 					Log("QR code ready");
+#if HEADLESS_WORKSHOP
+					session.ChallengeURLChanged = () => { if (mySeq == Interlocked.Read(ref authOpSeq)) QrUrl = session.ChallengeURL; };
+#else
 					session.ChallengeURLChanged = () => QrUrl = session.ChallengeURL;
+#endif
 					AuthPollResult result = await session.PollingWaitForResultAsync(cancel.Token);
+					if (!wanted || cancel.IsCancellationRequested || mySeq != Interlocked.Read(ref authOpSeq)) return;
 					Signed(result);
 				}
 				catch (Exception e) when (cancel.IsCancellationRequested || e is OperationCanceledException || Interlocked.Read(ref authOpSeq) != mySeq)
@@ -984,7 +1078,14 @@ namespace PortWorkshop
 				}
 				catch (Exception e)
 				{
+#if HEADLESS_WORKSHOP
+					if (e is AuthenticationException a && SteamAccess.Limit(a.Result, PrivateDir)) { BlockLogin(); return; }
+#endif
+#if HEADLESS_WORKSHOP
+					Log("QR sign-in failed: " + e.GetType().Name);
+#else
 					Log("QR sign-in failed: " + e.Message);
+#endif
 					QrUrl = "";
 					if (State == SessionState.SignedOut && Interlocked.Read(ref authOpSeq) == mySeq)
 					{
@@ -994,6 +1095,7 @@ namespace PortWorkshop
 			});
 		}
 
+#if !HEADLESS_WORKSHOP
 		/// <summary>The account name and password, typed by the player: used for this sign-in only.</summary>
 		public static void SignInWithPassword(string account, string password, bool preferCode = false)
 		{
@@ -1132,12 +1234,20 @@ namespace PortWorkshop
 			codeSource?.TrySetResult(code.Trim());
 		}
 
-		/// <summary>Back to the QR code and the password form (a sign-in under way is given up).</summary>
+#endif
+		/// <summary>Cancel any pending authentication and request a fresh QR code.</summary>
 		public static void Restart()
 		{
+#if HEADLESS_WORKSHOP
+			if (Guest || SteamAccess.Blocked(PrivateDir) || Online) return;
+			if (!connected) { Start(); return; }
+			wanted = true;
+#endif
 			Interlocked.Increment(ref authOpSeq);
+#if !HEADLESS_WORKSHOP
 			passwordAuthActive = false;
 			ClearPendingAuth();
+#endif
 			State = SessionState.SignedOut;
 			ConnectPhase = "";
 			Message = "";
@@ -1146,12 +1256,18 @@ namespace PortWorkshop
 
 		private static void Signed(AuthPollResult result)
 		{
+#if HEADLESS_WORKSHOP
+			if (Guest || !wanted || SteamAccess.Blocked(PrivateDir)) return;
+#endif
+#if !HEADLESS_WORKSHOP
 			ClearPendingAuth();
 			passwordAuthActive = false;
+#endif
 			WriteLogin(result.AccountName, result.RefreshToken);
 			LogOn(result.AccountName, result.RefreshToken);
 		}
 
+#if !HEADLESS_WORKSHOP
 		public static void SignOut()
 		{
 			Interlocked.Increment(ref authOpSeq);
@@ -1216,6 +1332,41 @@ namespace PortWorkshop
 			}
 		}
 
+#endif
+#if HEADLESS_WORKSHOP
+		private static void BlockLogin()
+		{
+			wanted = false;
+			QrUrl = "";
+			State = SessionState.SignedOut;
+			Message = "Steam 限流，请在冷却结束后重试（最长 30 分钟）";
+		}
+		private static bool TryReadLogin(out string account, out string token)
+		{
+			account = token = null;
+			if (Guest || !wanted) return false;
+			string[] values = SteamAccess.Vault(PrivateDir, 1, "").Replace("\r","").Split('\n');
+			if (values.Length < 2 || values[0].Length == 0 || values[1].Length == 0) return false;
+			account = values[0]; token = values[1];
+			return true;
+		}
+		private static void WriteLogin(string account, string token)
+		{
+			lock (vaultGate)
+				if (!Guest && wanted) SteamAccess.Vault(PrivateDir, 2, account + "\n" + token);
+		}
+		private static void DeleteLogin()
+		{
+			ForgetLogin();
+		}
+
+		private static readonly object vaultGate = new object();
+		internal static bool ForgetLogin()
+		{
+			lock (vaultGate)
+				return !Guest && SteamAccess.Vault(PrivateDir, 3, "") == "\u0001";
+		}
+#else
 		private static bool TryReadLogin(out string account, out string token)
 		{
 			account = token = null;
@@ -1263,6 +1414,7 @@ namespace PortWorkshop
 			{
 			}
 		}
+#endif
 
 		// ---- the update check ----
 
@@ -1359,7 +1511,7 @@ namespace PortWorkshop
 		}
 
 #if HEADLESS_WORKSHOP
-		internal static ulong OnlineUser => Online ? client?.SteamID?.ConvertToUInt64() ?? 0 : 0;
+		internal static ulong OnlineUser => !Online || !wanted ? 0 : Guest ? 1UL : client?.SteamID?.ConvertToUInt64() ?? 0;
 
 		internal static async Task<CPublishedFile_QueryFiles_Response> Browse(string query, uint sort,
 			uint days, uint page, string[] tags)
@@ -1396,6 +1548,15 @@ namespace PortWorkshop
 		/// <summary>The account's subscriptions for RimWorld.</summary>
 		public static async Task<List<PublishedFileDetails>> Subscriptions()
 		{
+#if HEADLESS_WORKSHOP
+			if (Guest) {
+				ulong owner = Personal.OnlineUser;
+				if (owner == 0) throw new InvalidOperationException("请在工坊账号页连接个人账号以读取订阅");
+				var personalItems = await Personal.Subscriptions();
+				if (owner != Personal.OnlineUser) throw new InvalidOperationException("个人账号已切换");
+				return personalItems;
+			}
+#endif
 			RequireOnline();
 			var all = new List<PublishedFileDetails>();
 			for (uint page = 1; page <= 50; page++)
@@ -1436,7 +1597,11 @@ namespace PortWorkshop
 				SteamApps.DepotKeyCallback key = await apps.GetDepotDecryptionKey(App, App);
 				if (key.Result != EResult.OK)
 				{
+#if HEADLESS_WORKSHOP
+					throw new Exception(Texts.Say("Steam 未授予此连接下载权限（" + key.Result + "）。", "This account may not download RimWorld's content (" + key.Result + ")."));
+#else
 					throw new Exception(Texts.Say("这个账号没有下载 RimWorld 内容的权限（" + key.Result + "）。", "This account may not download RimWorld's content (" + key.Result + ")."));
+#endif
 				}
 				depotKey = key.DepotKey;
 			}

@@ -197,8 +197,7 @@ final class ModOrderMetadata {
     }
 
     void applyDescription(LauncherBackend.ModDetailInfo info) {
-        String desc = description.replaceAll("<[^>]+>", "").trim();
-        info.description = desc.length() > 900 ? desc.substring(0, 900) + "…" : desc;
+        ModDescription.set(info, description);
     }
 
     void applyTo(LauncherBackend.ModDetailInfo info) {

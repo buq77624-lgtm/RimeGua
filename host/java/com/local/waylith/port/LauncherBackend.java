@@ -2097,12 +2097,6 @@ final class LauncherBackend
         }
     }
 
-    static boolean hasRememberedSteamLogin(Context c)
-    {
-        return new File(new File(c.getFilesDir(), "steam"), "login").isFile()
-            || new File("/data/data/" + c.getPackageName() + "/files/steam/login").isFile();
-    }
-
     static int countWorkshopOutdated(WorkshopStateSnapshot snap)
     {
         if (snap == null || snap.items == null) return 0;
@@ -6818,13 +6812,6 @@ final class LauncherBackend
         long lastModified;
     }
 
-    static final class SaveImportResult
-    {
-        int importedCount;
-        long totalBytes;
-        final List<String> names = new ArrayList<String>();
-    }
-
     static File versionsDir(Context c)
     {
         File d = new File(extDir(c), "versions");
@@ -7361,144 +7348,26 @@ final class LauncherBackend
 
     // ---- Save Game List & Importer ----
 
-    static List<SaveFileInfo> listSaves(Context c)
-    {
-        List<SaveFileInfo> out = new ArrayList<SaveFileInfo>();
-        File dir = savesDir(c);
-        File[] files = dir.listFiles();
-        if (files != null)
-        {
-            for (File f : files)
-            {
-                if (f.isFile() && f.getName().toLowerCase(Locale.US).endsWith(".rws"))
-                {
-                    SaveFileInfo info = new SaveFileInfo();
-                    info.file = f;
-                    info.name = f.getName();
-                    info.sizeBytes = f.length();
-                    info.lastModified = f.lastModified();
-                    out.add(info);
-                }
-            }
-        }
-        Collections.sort(out, new Comparator<SaveFileInfo>()
-        {
-            @Override public int compare(SaveFileInfo a, SaveFileInfo b)
-            {
-                return Long.compare(b.lastModified, a.lastModified);
-            }
-        });
-        return out;
+    static List<SaveFileInfo> listSaves(Context c) {
+        return SaveLibrary.list(savesDir(c));
     }
 
-    static File backupSaveCopy(Context c, File saveFile) throws IOException
-    {
+    static File backupSaveCopy(Context c, File saveFile) throws IOException {
         if (saveFile == null || !saveFile.isFile()) return null;
-        String nm = saveFile.getName();
-        String base = nm.toLowerCase(Locale.US).endsWith(".rws") ? nm.substring(0, nm.length() - 4) : nm;
-        return SaveBackup.create(saveFile, savesDir(c), base);
+        return SaveBackup.create(saveFile, savesDir(c), SaveLibrary.baseName(saveFile.getName()));
     }
 
-    static SaveImportResult importSaves(Context c, List<android.net.Uri> uris, ProgressCallback cb)
-    {
-        SaveImportResult res = new SaveImportResult();
-        File dstDir = savesDir(c);
-        dstDir.mkdirs();
-        byte[] buf = new byte[32768];
+    static SaveImporter.Result importSaves(Context c, List<android.net.Uri> uris, ProgressCallback cb) {
         String stamp = new java.text.SimpleDateFormat("HHmmss", Locale.US).format(new java.util.Date());
-
-        for (int i = 0; i < uris.size(); i++)
-        {
+        SaveImporter batch = new SaveImporter(savesDir(c), c.getCacheDir(), stamp);
+        for (int i = 0; i < uris.size(); i++) {
             android.net.Uri uri = uris.get(i);
-            String displayName = resolveDisplayName(c, uri, "save_" + (i + 1) + ".rws");
-            if (cb != null) cb.onProgress(10 + (i * 80) / Math.max(1, uris.size()), "正在导入 " + displayName + "...");
-
-            try
-            {
-                boolean isZip = displayName.toLowerCase(Locale.US).endsWith(".zip");
-                if (isZip)
-                {
-                    File tmp = new File(c.getCacheDir(), "import_save_" + i + ".zip");
-                    try
-                    {
-                        InputStream in = c.getContentResolver().openInputStream(uri);
-                        if (in == null) continue;
-                        FileOutputStream fos = new FileOutputStream(tmp);
-                        try
-                        {
-                            int n;
-                            while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
-                        }
-                        finally { fos.close(); in.close(); }
-
-                        java.util.zip.ZipFile zf = new java.util.zip.ZipFile(tmp, ZipNames.RAW);
-                        try
-                        {
-                            java.util.Enumeration<? extends java.util.zip.ZipEntry> en = zf.entries();
-                            while (en.hasMoreElements())
-                            {
-                                java.util.zip.ZipEntry ze = en.nextElement();
-                                if (ze.isDirectory()) continue;
-                                String nm = ZipNames.decode(ze.getName()).replace('\\', '/');
-                                if (!nm.toLowerCase(Locale.US).endsWith(".rws")) continue;
-                                String leaf = nm.contains("/") ? nm.substring(nm.lastIndexOf('/') + 1) : nm;
-                                leaf = sanitizeName(leaf);
-                                if (leaf.isEmpty()) continue;
-                                File target = nonClobberSaveFile(dstDir, leaf, stamp);
-                                InputStream zin = zf.getInputStream(ze);
-                                FileOutputStream out = new FileOutputStream(target);
-                                try
-                                {
-                                    int n;
-                                    while ((n = zin.read(buf)) > 0)
-                                    {
-                                        out.write(buf, 0, n);
-                                        res.totalBytes += n;
-                                    }
-                                    res.importedCount++;
-                                    res.names.add(target.getName());
-                                }
-                                finally { out.close(); zin.close(); }
-                            }
-                        }
-                        finally { zf.close(); }
-                    }
-                    finally { tmp.delete(); }
-                }
-                else
-                {
-                    String leaf = sanitizeName(displayName);
-                    if (!leaf.toLowerCase(Locale.US).endsWith(".rws")) leaf = leaf + ".rws";
-                    File target = nonClobberSaveFile(dstDir, leaf, stamp);
-                    InputStream in = c.getContentResolver().openInputStream(uri);
-                    if (in == null) continue;
-                    FileOutputStream out = new FileOutputStream(target);
-                    try
-                    {
-                        int n;
-                        while ((n = in.read(buf)) > 0)
-                        {
-                            out.write(buf, 0, n);
-                            res.totalBytes += n;
-                        }
-                        res.importedCount++;
-                        res.names.add(target.getName());
-                    }
-                    finally { out.close(); in.close(); }
-                }
-            }
-            catch (Throwable ignored) {}
+            String name = resolveDisplayName(c, uri, "save_" + (i + 1) + ".rws");
+            if (cb != null) cb.onProgress(10 + i * 80 / uris.size(), "正在导入 " + name + "...");
+            batch.add(name, () -> c.getContentResolver().openInputStream(uri));
         }
-        if (cb != null) cb.onProgress(100, "已导入 " + res.importedCount + " 份存档");
-        return res;
-    }
-
-    private static File nonClobberSaveFile(File dir, String leaf, String stamp)
-    {
-        File target = new File(dir, leaf);
-        if (!target.exists()) return target;
-        String base = leaf.toLowerCase(Locale.US).endsWith(".rws") ? leaf.substring(0, leaf.length() - 4) : leaf;
-        return new File(dir, base + " (导入 " + stamp + ").rws");
+        if (cb != null) cb.onProgress(100, batch.result.message());
+        return batch.result;
     }
 
     private static String resolveDisplayName(Context c, android.net.Uri uri, String fallback)
@@ -8327,6 +8196,8 @@ final class LauncherBackend
     {
         File previewFile;
         String description = "";
+        boolean descriptionTruncated;
+        final List<ModWorkshop.Dependency> dependencyRows = new ArrayList<>();
         final List<String> dependencies = new ArrayList<String>();
         final List<String> loadAfter = new ArrayList<String>();
         final List<String> loadBefore = new ArrayList<String>();
@@ -8365,8 +8236,11 @@ final class LauncherBackend
         if (order != null) for (String id : order) enabled.add(normalizePkgId(id));
         else for (Map.Entry<String, ModInspectItem> entry : local.entrySet())
             if (entry.getValue().active) enabled.add(entry.getKey());
-        for (String dep : m.dependencies)
-            info.dependencies.add(ModWorkshop.dependencyLabel(m, dep, local, enabled));
+        for (String dep : m.dependencies) {
+            ModWorkshop.Dependency row = ModWorkshop.dependency(m, dep, local, enabled);
+            info.dependencyRows.add(row);
+            info.dependencies.add(row.label());
+        }
         info.loadAfter.addAll(m.loadAfter);
         info.loadBefore.addAll(m.loadBefore);
         info.incompatibleWith.addAll(m.incompatibleWith);
@@ -8377,22 +8251,11 @@ final class LauncherBackend
         if (raw.charAt(0) == '\uFEFF') raw = raw.substring(1);
 
         ModOrderMetadata.parse(raw).applyDescription(info);
-        if (info.description.isEmpty()) info.description = readModDescription(modDir);
+        if (info.description.isEmpty()) {
+            // The fallback uses this same About.xml snapshot, even for malformed XML.
+            ModDescription.set(info, extractXmlTagFallback(raw, "description"));
+        }
         return info;
-    }
-
-    static String readModDescription(File modDir)
-    {
-        File about = findAboutXml(modDir);
-        if (about == null) return "";
-        String raw = readUtf8(about);
-        if (raw.isEmpty()) return "";
-        String desc = extractXmlTagFallback(raw, "description");
-        if (desc == null) return "";
-        // Strip RimWorld color/size tags lightly for clean reading
-        desc = desc.replaceAll("<[^>]+>", "").trim();
-        if (desc.length() > 600) desc = desc.substring(0, 600) + "…";
-        return desc;
     }
 
     // ---- Unified Backup Overview & Quick File Inspector (<15ms!) ----
@@ -8400,18 +8263,8 @@ final class LauncherBackend
     static BackupOverview collectBackupOverview(Context c, List<ModInspectItem> cachedMods)
     {
         BackupOverview ov = new BackupOverview();
-        List<SaveFileInfo> allSaves = listSaves(c);
-        for (SaveFileInfo sf : allSaves)
-        {
-            String low = sf.name.toLowerCase(Locale.US);
-            if (low.contains("备份") || low.contains("backup") || low.contains(".orig.") || low.endsWith(".old") || low.contains("导入"))
-            {
-                ov.saveBackups.add(sf);
-            }
-            else
-            {
-                ov.activeSaves.add(sf);
-            }
+        for (SaveFileInfo save : listSaves(c)) {
+            (SaveLibrary.isCopy(save.name) ? ov.saveBackups : ov.activeSaves).add(save);
         }
         ov.modpacks.addAll(listModpacks(c));
         for (GameVersionInfo v : listGameVersions(c))
@@ -10010,6 +9863,7 @@ final class LauncherBackend
         boolean valid;
         String sessionState = "Off";
         String account = "";
+        boolean personal, guestOnline, cooldown;
         String message = "";
         String codePrompt = "";
         String qrUrl = "";
@@ -10073,6 +9927,9 @@ final class LauncherBackend
             snap.valid = true;
             snap.sessionState = root.optString("sessionState", "Off");
             snap.account = root.optString("account", "");
+            snap.personal = root.optBoolean("personal", false);
+            snap.guestOnline = root.optBoolean("guestOnline", false);
+            snap.cooldown = root.optBoolean("cooldown", false);
             snap.message = root.optString("message", "");
             snap.codePrompt = root.optString("codePrompt", "");
             snap.qrUrl = root.optString("qrUrl", "");

@@ -52,18 +52,47 @@ final class ModWorkshop {
         return null;
     }
 
+    /** Structured data for the inspector and the original flat diagnostic label. */
+    static final class Dependency {
+        enum State {
+            ACTIVE("已启用"), DISABLED("已安装，未启用"), MISSING("未安装"), OFFICIAL("需导入本体或 DLC");
+            final String text;
+            State(String text) { this.text = text; }
+        }
+
+        final String id, name, alternative;
+        final State state;
+
+        Dependency(String id, Target hint, String alternative, State state) {
+            this.id = id;
+            this.name = hint == null ? "" : hint.name;
+            this.alternative = alternative;
+            this.state = state;
+        }
+
+        String label() {
+            String title = name.isEmpty() ? id : name + " (" + id + ")";
+            if (alternative != null) title += " · 替代项 " + alternative;
+            return title + " · " + state.text;
+        }
+    }
+
     static String dependencyLabel(ModInspectItem mod, String pkg, Map<String, ModInspectItem> local, Set<String> enabled) {
+        return dependency(mod, pkg, local, enabled).label();
+    }
+
+    static Dependency dependency(ModInspectItem mod, String pkg, Map<String, ModInspectItem> local, Set<String> enabled) {
         Target hint = mod.dependencyHints.get(pkg);
-        String label = hint == null || hint.name.isEmpty() ? pkg : hint.name + " (" + pkg + ")";
         List<String> alternatives = mod.depAlternatives.get(pkg);
         String found = installedDependency(pkg, alternatives, local);
-        if (found == null) return label + (official(pkg) ? " · 需导入本体或 DLC" : " · 未安装");
+        if (found == null) return new Dependency(pkg, hint, null,
+                official(pkg) ? Dependency.State.OFFICIAL : Dependency.State.MISSING);
         if (!enabled.contains(found) && alternatives != null) {
             for (String alt : alternatives)
                 if (local.containsKey(alt) && enabled.contains(alt)) { found = alt; break; }
         }
-        if (!pkg.equals(found)) label += " · 替代项 " + local.get(found).name;
-        return label + (enabled.contains(found) ? " · 已启用" : " · 已安装，未启用");
+        return new Dependency(pkg, hint, pkg.equals(found) ? null : String.valueOf(local.get(found).name),
+                enabled.contains(found) ? Dependency.State.ACTIVE : Dependency.State.DISABLED);
     }
 
     private static void collect(ModInspectItem m, Map<String, ModInspectItem> local, Map<String, Target> out) {

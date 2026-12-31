@@ -2,18 +2,45 @@ package com.local.waylith.port;
 
 import android.content.Context;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import com.local.waylith.port.LauncherBackend.GameVersionInfo;
 import com.local.waylith.port.LauncherBackend.SaveFileInfo;
 
 /** Builds rows from the host's current snapshot. All changes and confirmations stay in the host. */
 final class VersionLibraryView {
     private VersionLibraryView() {}
+
+    // A hidden tab must not query version directories or inflate every save row.
+    static <T> T compactPane(String pane, Supplier<T> versions, Supplier<T> saves, Supplier<T> launchers) {
+        if ("versions".equals(pane)) return versions.get();
+        if ("launchers".equals(pane)) return launchers.get();
+        return saves.get();
+    }
+
+    static void render(Context c, LauncherUi.Palette p, LinearLayout container, boolean compact,
+                       String pane, Consumer<String> select, Supplier<View> versions,
+                       Supplier<View> saves, Supplier<View> launchers) {
+        if (compact) {
+            container.addView(LauncherUi.segmentedControl(c, p,
+                    new String[]{"游戏存档", "游戏版本", "启动器"},
+                    new String[]{"saves", "versions", "launchers"}, pane, true, select::accept));
+            container.addView(LauncherUi.vGap(c, 9));
+            container.addView(compactPane(pane, versions, saves, launchers));
+            return;
+        }
+        container.addView(LauncherLayout.columns(c, false, versions.get(), 0.96f,
+                saves.get(), 1.04f, 14f, ViewGroup.LayoutParams.WRAP_CONTENT));
+        container.addView(LauncherUi.vGap(c, 14));
+        container.addView(launchers.get());
+    }
 
     static String versionSummary(GameVersionInfo ver) {
         String pack = ver.boundModpack;
@@ -58,6 +85,22 @@ final class VersionLibraryView {
     static String saveSummary(SaveFileInfo save, SimpleDateFormat date) {
         return LauncherBackend.formatBytes(save.sizeBytes) + " · " + date.format(new Date(save.lastModified))
                 + " · 核对并读档 ›";
+    }
+
+    static View cloudEntry(Context c, LauncherUi.Palette p, Runnable open) {
+        LinearLayout row = LauncherUi.row(c);
+        int h = LauncherUi.dp(c, 14), v = LauncherUi.dp(c, 12);
+        row.setPadding(h, v, h, v);
+        row.setBackground(LauncherUi.tapBg(c, p.accentTint, p.rowPressed, 0, p.ba ? 10 : 16));
+        TextView label = LauncherUi.text(c, "Steam 云存档", 14.5f, p.label, true);
+        label.setCompoundDrawables(new PanelIcon(PanelIcon.CLOUD, p.accent, LauncherUi.dp(c, 24)), null, null, null);
+        label.setCompoundDrawablePadding(LauncherUi.dp(c, 10));
+        row.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(LauncherUi.text(c, "官方网页  ›", 13, p.dark ? p.accent : p.label, true));
+        row.setOnClickListener(view -> open.run());
+        row.setFocusable(true);
+        LauncherUi.attachPressMotion(row);
+        return row;
     }
 
     static void addSaves(Context c, LauncherUi.Palette p, LinearLayout card, List<SaveFileInfo> saves,

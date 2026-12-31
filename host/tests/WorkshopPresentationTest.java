@@ -32,6 +32,16 @@ public class WorkshopPresentationTest {
         String before = WorkshopPresentation.fingerprint(true, queue);
         queue.valid = true;
         check(!before.equals(WorkshopPresentation.fingerprint(true, queue)), "snapshot validity");
+        String guest = WorkshopPresentation.fingerprint(true, queue);
+        queue.personal = true;
+        check(!guest.equals(WorkshopPresentation.fingerprint(true, queue)), "personal mode refresh");
+        String qr = WorkshopPresentation.fingerprint(true, queue);
+        queue.guestOnline = true;
+        check(!qr.equals(WorkshopPresentation.fingerprint(true, queue)), "guest download state");
+        String active = WorkshopPresentation.fingerprint(true, queue);
+        queue.cooldown = true;
+        check(!active.equals(WorkshopPresentation.fingerprint(true, queue)), "login cooldown");
+        queue.personal = queue.guestOnline = queue.cooldown = false;
         item.state = "Paused";
         item.speedBytesPerSec = 0;
         check(WorkshopPresentation.activeSpeed(queue) == 0, "pause");

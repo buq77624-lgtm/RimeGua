@@ -154,7 +154,7 @@ final class WorkshopBrowser {
         placeholder.setGravity(Gravity.CENTER);
         placeholder.setPadding(d(18),0,d(18),0);
         placeholder.setOnClickListener(v -> {
-            if (privatePage() && !online) a.showWsPane("account");
+            if (!canBrowse()) a.showWsPane("account");
             else if (!busy) reload();
         });
         center.addView(placeholder,new FrameLayout.LayoutParams(MATCH_PARENT,MATCH_PARENT));
@@ -164,7 +164,7 @@ final class WorkshopBrowser {
         message = text(a,"",11.5f,p.secondary,false);
         message.setMaxLines(2);
         message.setEllipsize(TextUtils.TruncateAt.END);
-        message.setOnClickListener(v -> { if (!online && privatePage()) a.showWsPane("account"); else if (!busy) reload(); });
+        message.setOnClickListener(v -> { if (!canBrowse()) a.showWsPane("account"); else if (!busy) reload(); });
         bottom.addView(message, new LinearLayout.LayoutParams(0,WRAP_CONTENT,1));
         moreAction = pill("全选", v -> selectVisible());
         bottom.addView(moreAction);
@@ -211,11 +211,15 @@ final class WorkshopBrowser {
     }
 
     private boolean privatePage() { return WorkshopRows.privatePage(mode); }
+    private boolean canBrowse() {
+        return !privatePage() || (online && (!"subscriptions".equals(mode) || !account.isEmpty()));
+    }
 
     void show(String pane, WorkshopStateSnapshot snap, boolean loggedIn) {
         boolean shown = "discover".equals(pane) || "subscriptions".equals(pane) || "updates".equals(pane);
         root.setVisibility(shown ? View.VISIBLE : View.GONE);
-        String user = loggedIn ? snap.account : "";
+        boolean personalOnline = snap.personal && "Online".equals(snap.sessionState) && loggedIn;
+        String user = personalOnline ? snap.account : "";
         if (!discovery.subscriber.equals(user)) {
             discovery.subscriber=user;
             discovery.subscribed.clear();
@@ -371,8 +375,8 @@ final class WorkshopBrowser {
         filterScroll.setVisibility("updates".equals(mode) && online ? View.GONE : View.VISIBLE);
         filters.setPadding(0,d(shortHeight ? 3 : 7),0,d(shortHeight ? 4 : 8));
         if (privatePage()) {
-            if ("subscriptions".equals(mode) && online) picker("订阅状态",FILTER,filter,i -> {filter = i; controls(); applyFilter();});
-            if (!online) filters.addView(pill("登录 Steam", v -> a.showWsPane("account")));
+            if ("subscriptions".equals(mode) && canBrowse()) picker("订阅状态",FILTER,filter,i -> {filter = i; controls(); applyFilter();});
+            if (!canBrowse()) filters.addView(pill("subscriptions".equals(mode) ? "连接个人订阅" : "连接游客服务", v -> a.showWsPane("account")));
         } else {
             picker("排序", query.isEmpty() ? Arrays.copyOf(SORT,4) : SORT,sort,i -> {sort = i; reload();});
             if (sort == 0) picker("热门时间",WINDOW,window,i -> {window = i; reload();});
@@ -393,7 +397,7 @@ final class WorkshopBrowser {
         results.clear();
         controls();
         applyFilter();
-        if (privatePage() && !online) return;
+        if (!canBrowse()) return;
         load(1);
     }
 
@@ -459,7 +463,7 @@ final class WorkshopBrowser {
             } catch (InterruptedException interrupted) { throw interrupted; }
             catch (Exception error) { if (restricted) throw error; }
         }
-        if (restricted) throw new IOException("请登录 Steam");
+        if (restricted) throw new IOException("请在账号页连接工坊");
         Proxy route = LauncherBackend.buildJavaProxy(proxy);
         if (!id.isEmpty()) return WorkshopCatalog.publicItem(id,route);
         return WorkshopCatalog.publicPage(WorkshopCatalog.browseUrl(text,sort,days,number,tags),route);
@@ -483,7 +487,7 @@ final class WorkshopBrowser {
 
     private void applyFilter() {
         rows.filter(results.values(), mode, query, filter);
-        if (!busy) message.setText(rows.visible.isEmpty() ? (privatePage() && !online ? "请先登录 Steam" :
+        if (!busy) message.setText(rows.visible.isEmpty() ? (!canBrowse() ? "请先在账号页连接工坊" :
             "updates".equals(mode) && query.isEmpty() ? "暂无可更新项目" : "没有匹配的条目") :
             rows.visible.size() + " 项" + (rows.selected.isEmpty() ? "" : " · 选中 " + rows.selected.size()));
         if (!failure.isEmpty()) message.setText("读取失败，点此重试");
@@ -497,8 +501,7 @@ final class WorkshopBrowser {
         message.setVisibility(rows.visible.isEmpty() ? View.GONE : View.VISIBLE);
         if (busy) placeholder.setText("正在读取 Steam 工坊…");
         else if (!failure.isEmpty()) placeholder.setText(failure + "\n请在「账号」中检查网络和代理\n点此重试");
-        else if (!online && privatePage()) placeholder.setText("登录 Steam 后可查看" +
-            ("updates".equals(mode) ? "模组更新" : "我的订阅") + "\n点此前往账号");
+        else if (!canBrowse()) placeholder.setText(("updates".equals(mode) ? "游客连接后可查看模组更新" : "连接个人账号后可查看我的订阅") + "\n点此前往账号");
         else placeholder.setText(message.getText());
         next.setVisibility(more && !busy ? View.VISIBLE : View.GONE);
         boolean updates = "updates".equals(mode);
@@ -525,7 +528,7 @@ final class WorkshopBrowser {
     }
 
     private boolean enqueue(Collection<String> ids, boolean now) {
-        if (!online) { a.showWsPane("account"); a.toast("登录后可回到发现页继续下载"); return false; }
+        if (!online) { a.showWsPane("account"); a.toast("连接游客服务后可回到发现页继续下载"); return false; }
         try {
             JSONObject cmd = new JSONObject().put("cmd","enqueue").put("text",TextUtils.join(" ",ids)).put("start",now);
             if (LauncherBackend.sendWorkshopCommand(a,cmd)) {
@@ -625,7 +628,7 @@ final class WorkshopBrowser {
             select.setContentDescription((chosen ? "取消选择 " : "选择 ") + e.title);
             select.setBackground(roundRect(a,chosen ? p.accent : 0x990c1522,0,10));
             select.setOnClickListener(v -> { if (!rows.selected.add(e.id)) rows.selected.remove(e.id); applyFilter(); });
-            action.setText(add && !online && !e.collection ? "登录下载" : add ? ("Outdated".equals(state) ? "更新" : e.collection ? "查看合集" :
+            action.setText(add && !online && !e.collection ? "连接下载" : add ? ("Outdated".equals(state) ? "更新" : e.collection ? "查看合集" :
                 "Unknown".equals(state) ? "已在队列" : "Failed".equals(state) ? "重试" : "下载") :
                 "Done".equals(state) || "Installed".equals(state) ? "已安装" :
                 "Untracked".equals(state) ? "本地版本" : "查看下载");
@@ -714,7 +717,7 @@ final class WorkshopBrowser {
                 buttons.addView(hGap(a,5));
             }
         } else if (!online) {
-            buttons.addView(pill("登录下载",v -> {
+            buttons.addView(pill("连接下载",v -> {
                 discovery.loginPath.clear();
                 discovery.loginPath.addAll(parents);
                 discovery.loginPath.addLast(item);

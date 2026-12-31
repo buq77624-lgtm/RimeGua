@@ -61,7 +61,15 @@ final class SourceNetwork {
         }
     }
 
+    byte[] preview(ModSources.Entry entry) throws Exception {
+        return request(entry.previewAddress(),null,false,null,2*1024*1024,true).bytes;
+    }
+
     private Result request(String address, JSONObject prior, boolean head, File target, int limit) throws Exception {
+        return request(address,prior,head,target,limit,false);
+    }
+
+    private Result request(String address, JSONObject prior, boolean head, File target, int limit, boolean preview) throws Exception {
         URI uri=ModSources.https(address);
         for (int step=0; step<=5; step++) {
             check();
@@ -85,6 +93,7 @@ final class SourceNetwork {
                 Result result=new Result();
                 if (status==304 && prior!=null) { result.same=true; return result; }
                 if (status==301 || status==302 || status==303 || status==307 || status==308) {
+                    if (preview) throw new IOException("预览图不跟随跳转");
                     String link=header(c,"Location");
                     if (link.isEmpty()) throw new IOException("缺少跳转地址");
                     uri=ModSources.https(uri.resolve(link).toString());

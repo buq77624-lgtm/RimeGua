@@ -84,6 +84,34 @@ final class ModSources {
             String s = zh == null ? "" : field(zh,key);
             return s.isEmpty() ? field(o,key) : s;
         }
+        String introduction() {
+            try { return https(info).toASCIIString(); }
+            catch (IOException invalid) { return ""; }
+        }
+        String homepage() {
+            if (git) return "https://"+repo.host+"/"+repo.project;
+            // A generic package API points at a binary. Link to the GitLab project instead.
+            try {
+                URI u=https(url);
+                String host=u.getHost().toLowerCase(Locale.ROOT);
+                if ((host.equals("gitgud.io") || host.equals("gitlab.com")) &&
+                        u.getPort()==-1 && u.getPath().matches("/api/v4/projects/[0-9]+/packages/generic/.+"))
+                    return "https://"+host+"/projects/"+u.getPath().split("/")[4];
+            } catch (IOException ignored) {}
+            return "";
+        }
+        String previewAddress() {
+            if (!git) return "";
+            String rev=ref.isEmpty() ? "HEAD" : ref;
+            if (!rev.matches("[a-zA-Z0-9_./-]+") || rev.contains("..") || rev.startsWith("/")) return "";
+            String path=(subdir.isEmpty() ? "" : subdir+"/")+"About/Preview.png";
+            try {
+                path=new URI(null,null,"/"+path,null).toASCIIString();
+                if (repo.github) return "https://raw.githubusercontent.com/"+repo.project+"/"+rev+path;
+                if (repo.gitlab) return homepage()+"/-/raw/"+rev+path;
+                return repo.api+"/raw"+path+(ref.isEmpty() ? "" : "?ref="+Repo.encode(ref));
+            } catch (Exception invalid) { return ""; }
+        }
         boolean supports17() { return versions.contains("1.7"); }
         boolean matchesTarget(String pkg,String query,String boundEntry) {
             if (name.equals(boundEntry) && query.equals(name)) return true;

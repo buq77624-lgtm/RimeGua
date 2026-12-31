@@ -88,7 +88,9 @@ public final class WorkshopService extends Service
                         writeStatusSnapshot(ext, "Connecting", "正在启动 CoreCLR 并连接 Steam 服务器…");
                         System.load(libdir + "/libSystem.Security.Cryptography.Native.Android.so");
                         System.loadLibrary("porthost");
-                        code = runWorkshop(ext.getPath(), useSafe, libdir, tmp);
+                        try (SteamVault vault = new SteamVault(WorkshopService.this)) {
+                            code = runWorkshop(ext.getPath(), useSafe, libdir, tmp);
+                        }
                         if (code == -2 && !useSafe)
                         {
                             try

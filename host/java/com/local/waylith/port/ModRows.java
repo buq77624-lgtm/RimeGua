@@ -93,9 +93,8 @@ final class ModRows {
             lastFill = fill;
             lastStroke = stroke;
             Context c = row.getContext();
-            row.setBackground(fill == 0 && stroke == 0
-                ? LauncherUi.tapBg(c, 0, pal.rowPressed, 0, 0f)
-                : LauncherUi.roundRect(c, fill, stroke, 0f));
+            // Keep touch feedback on selected and recently moved items as well.
+            row.setBackground(LauncherUi.tapBg(c, fill, pal.rowPressed, stroke, 0f));
         }
 
         final void badge(Palette pal, boolean checked, boolean destructive) {

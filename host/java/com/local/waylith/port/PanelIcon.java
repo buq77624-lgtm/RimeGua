@@ -5,7 +5,7 @@ import android.graphics.drawable.Drawable;
 
 /** A single 24-unit line family for tabs and dashboard controls. */
 final class PanelIcon extends Drawable {
-    static final int HOME=0, SAVES=1, MODS=2, WORKSHOP=3, AI=4, FILES=5, MEMORY=6, GRID=7, PLAY=8, SCREEN=9, IMPORT=10, SOURCE=11, TASKS=12, CHECK=13, CLOCK=14, SUN=15, SETTINGS=16;
+    static final int HOME=0, SAVES=1, MODS=2, WORKSHOP=3, AI=4, FILES=5, MEMORY=6, GRID=7, PLAY=8, SCREEN=9, IMPORT=10, SOURCE=11, TASKS=12, CHECK=13, CLOCK=14, SUN=15, SETTINGS=16, CLOUD=17;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private int track;
@@ -26,6 +26,13 @@ final class PanelIcon extends Drawable {
         switch (id) {
             case HOME:
                 line(3,10, 12,3, 21,10, 21,20, 15,20, 15,14, 9,14, 9,20, 3,20);
+                path.close();
+                break;
+            case CLOUD:
+                path.moveTo(6, 18.5f);
+                path.cubicTo(0.3f, 18.5f, 0.1f, 10.2f, 5.4f, 9.5f);
+                path.cubicTo(6.9f, 2.1f, 17.1f, 2.1f, 18.6f, 9.5f);
+                path.cubicTo(24.3f, 10.5f, 23.4f, 18.5f, 18, 18.5f);
                 path.close();
                 break;
             case SAVES:
