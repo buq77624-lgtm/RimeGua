@@ -864,6 +864,33 @@ final class LauncherUi
         return track;
     }
 
+    // Keep strong selection contrast local to the texture inspector.
+    static LinearLayout textureSegments(Context c, Palette p, String[] labels, String[] values,
+            String current, SegmentListener listener) {
+        return textureSegments(c, p, labels, values, current, false, null, listener);
+    }
+
+    static LinearLayout textureSegments(Context c, Palette p, String[] labels, String[] values,
+            String current, boolean equalWidth, SegmentListener listener) {
+        return textureSegments(c, p, labels, values, current, equalWidth, null, listener);
+    }
+
+    static LinearLayout textureSegments(Context c, Palette p, String[] labels, String[] values,
+            String current, boolean equalWidth, boolean[] blocked, SegmentListener listener) {
+        LinearLayout track = segmentedControl(c, p, labels, values, current, equalWidth, blocked, listener);
+        for (int i = 0; i < values.length; i++) {
+            View item = track.getChildAt(i);
+            boolean active = values[i].equals(current);
+            item.setSelected(active);
+            item.setMinimumHeight(dp(c, 34));
+            if (item instanceof TextView) {
+                ((TextView) item).setTextColor(active ? p.primaryInk : p.label);
+                if (active) item.setBackground(roundRect(c, p.primaryBg, 0, p.ba ? 8f : 11f));
+            }
+        }
+        return track;
+    }
+
     static void attachPressMotion(final View v)
     {
         v.setOnTouchListener(new View.OnTouchListener()

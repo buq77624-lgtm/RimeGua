@@ -77,6 +77,7 @@ final class BackupInspectorView {
     private final Context c;
     private final LauncherUi.Palette pal;
     private final LinearLayout parent;
+    private LinearLayout group;
     private final boolean compact;
     private final DateFormat dates;
 
@@ -116,17 +117,25 @@ final class BackupInspectorView {
         metric(row, "存档", data.saveBackups.size() + data.activeSaves.size(), data.saveBackups.size() + " 份副本", false, openSaves);
         metric(row, "排序方案", data.modpacks.size(), "点按定位", false, openPacks);
         head.addView(row);
-        parent.addView(head);
+        startGroup();
+        group.addView(head);
+    }
+
+    private void startGroup() {
+        group = LauncherUi.groupCard(c, pal);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, WRAP_CONTENT);
+        if (parent.getChildCount() > 0) lp.topMargin = dp(c, 12);
+        parent.addView(group, lp);
     }
 
     private void section(String title, Runnable open) {
-        parent.addView(LauncherUi.fullDivider(c, pal));
-        StorageViews.addBackupSectionHeader(c, pal, parent, title,
-                LauncherUi.tintedButton(c, pal, "定位目录", v -> open.run()));
+        startGroup();
+        StorageViews.addBackupSectionHeader(c, pal, group, title,
+                LauncherUi.primaryButton(c, pal, "打开", v -> open.run()));
     }
 
     private void row(String title, String detail, View actions) {
-        parent.addView(LauncherUi.settingRow(c, pal, title, detail, actions));
+        group.addView(LauncherUi.settingRow(c, pal, title, detail, actions));
     }
 
     void archives(Archives list, Runnable open, Consumer<ExportedZipInfo> restore,
@@ -137,7 +146,7 @@ final class BackupInspectorView {
             else row("暂无已导出的模组 ZIP", "在「文件」中多选模组，点「导出 ZIP」", null);
         }
         for (ExportedZipInfo item : list.rows) {
-            parent.addView(LauncherUi.insetDivider(c, pal));
+            group.addView(LauncherUi.vGap(c, 4));
             LinearLayout actions = LauncherUi.row(c);
             View.OnClickListener manager = v -> manage.accept(item, list.backup);
             if (compact) {
@@ -159,7 +168,7 @@ final class BackupInspectorView {
         for (int i = 0; i < Math.min(SAVE_LIMIT, backups + active); i++) {
             boolean isBackup = i < backups;
             SaveFileInfo save = isBackup ? data.saveBackups.get(i) : data.activeSaves.get(i - backups);
-            parent.addView(LauncherUi.insetDivider(c, pal));
+            group.addView(LauncherUi.vGap(c, 4));
             LinearLayout actions = LauncherUi.row(c);
             actions.addView(isBackup ? LauncherUi.goldTag(c, pal, "备份")
                     : LauncherUi.neutralButton(c, pal, "备份一份", v -> backup.accept(save.file)));
@@ -173,7 +182,7 @@ final class BackupInspectorView {
         section("模组包排序备份（" + packs.size() + " 套）", open);
         if (packs.isEmpty()) row("暂无已保存模组包", "可在「模组管理」中保存当前排序快照", null);
         for (ModpackInfo pack : packs) {
-            parent.addView(LauncherUi.insetDivider(c, pal));
+            group.addView(LauncherUi.vGap(c, 4));
             LinearLayout actions = LauncherUi.row(c);
             actions.addView(LauncherUi.neutralButton(c, pal, "预览清单", v -> preview.accept(pack)));
             row(pack.name, pack.modCount + " 个模组 · " + dates.format(new Date(pack.lastModified)), actions);
@@ -181,7 +190,7 @@ final class BackupInspectorView {
     }
 
     void resources(BackupOverview data, Consumer<File> open, Runnable restore, Runnable versions, Runnable mods) {
-        parent.addView(LauncherUi.fullDivider(c, pal));
+        startGroup();
         LinearLayout actions = LauncherUi.row(c);
         actions.addView(LauncherUi.neutralButton(c, pal, "查看目录", v -> open.accept(data.texBackupDir)));
         if (data.texBackupCount > 0) {
@@ -191,12 +200,12 @@ final class BackupInspectorView {
         row("贴图瘦身原图备份", data.texBackupCount > 0
                 ? "已备份 " + data.texBackupCount + " 张原图（" + formatBytes(data.texBackupBytes) + "）"
                 : "暂无已备份原图（未执行过超大贴图压缩）", actions);
-        parent.addView(LauncherUi.insetDivider(c, pal));
+        group.addView(LauncherUi.vGap(c, 4));
         int count = data.archivedVersions.size();
         row("历史游戏版本归档（" + count + "）", count == 0 ? "当前仅保留一个活动版本"
                 : "包含 " + data.archivedVersions.get(0).name + (count > 1 ? " 等" : ""),
                 LauncherUi.neutralButton(c, pal, "查看目录", v -> versions.run()));
-        parent.addView(LauncherUi.insetDivider(c, pal));
+        group.addView(LauncherUi.vGap(c, 4));
         row("启动器 AI 补充汉化文件", data.aiXmlFileCount > 0
                 ? "覆盖 " + data.aiTranslatedModCount + " 个模组 · 共 " + data.aiXmlFileCount + " 个 Port17_AI_*.xml 文件"
                 : "暂未生成 AI 汉化文件（可在「AI 工具」一键生成）",
@@ -204,7 +213,7 @@ final class BackupInspectorView {
     }
 
     void snapshots(List<OrderSnapshotInfo> snapshots, Runnable manage) {
-        parent.addView(LauncherUi.insetDivider(c, pal));
+        group.addView(LauncherUi.vGap(c, 4));
         row("模组排序自动快照（" + snapshots.size() + " 份）", snapshots.isEmpty()
                 ? "每次在「模组管理」保存或智能排序前自动生成快照" : "最新：" + snapshots.get(0).title,
                 LauncherUi.tintedButton(c, pal, "回滚管理", v -> manage.run()));

@@ -7798,7 +7798,7 @@ public final class LauncherActivity extends Activity
 
         LinearLayout inner = new LinearLayout(this);
         inner.setOrientation(LinearLayout.VERTICAL);
-        inner.setPadding(LauncherUi.dp(this, 14), LauncherUi.dp(this, 12), LauncherUi.dp(this, 14), LauncherUi.dp(this, 14));
+        if (!isCompactWidth()) inner.setPadding(0, LauncherUi.dp(this, 10), 0, 0);
 
         LinearLayout gpuCard = LauncherUi.groupCard(this, pal);
         TextView texTag = LauncherUi.goldTag(this, pal, LauncherBackend.formatBytes(stats.textureCacheBytes) + " ›");
@@ -7810,7 +7810,7 @@ public final class LauncherActivity extends Activity
         LauncherUi.attachPressMotion(texTag);
         final boolean stackTexture = isPhonePortrait() || LauncherUi.screenWidthDp(this) < 460f;
         gpuCard.addView(cardHeader("01 // GPU TEXTURE PIPELINE", "贴图与图集保护", texTag));
-        gpuCard.addView(LauncherUi.fullDivider(this, pal));
+        gpuCard.addView(LauncherUi.vGap(this, 4));
 
         final LauncherBackend.DeviceHardwareProfile texHw = LauncherBackend.detectHardwareProfile(this);
         final boolean texDimMode = LauncherBackend.isDimensityModeActive(this);
@@ -7828,7 +7828,7 @@ public final class LauncherActivity extends Activity
             (texDimMode || texQcomLocked) ? pal.accent : pal.secondary, false);
         gpuInfo.setPadding(LauncherUi.dp(this, 14), LauncherUi.dp(this, 8), LauncherUi.dp(this, 14), LauncherUi.dp(this, 6));
         gpuCard.addView(gpuInfo);
-        gpuCard.addView(LauncherUi.insetDivider(this, pal));
+        gpuCard.addView(LauncherUi.vGap(this, 4));
 
         final boolean atlasCheckOn = !"0".equals(mob.get("atlasCheck"));
         gpuCard.addView(guardRowIfLocked(LauncherUi.settingRow(this, pal,
@@ -7843,7 +7843,7 @@ public final class LauncherActivity extends Activity
                     renderActiveTab();
                 }
             })), texGuardLocked || texQcomLocked, texQcomLocked, "保持图集自检防贴图错乱"));
-        gpuCard.addView(LauncherUi.insetDivider(this, pal));
+        gpuCard.addView(LauncherUi.vGap(this, 4));
 
         String rawVerify = mob.containsKey("atlasVerify") ? mob.get("atlasVerify") : "auto";
         String curVerify = ("0".equals(rawVerify) || "1".equals(rawVerify)) ? rawVerify : "auto";
@@ -7851,7 +7851,7 @@ public final class LauncherActivity extends Activity
         gpuCard.addView(LauncherUi.settingRow(this, pal,
             "图集分块校验",
             lockVerifyOff ? "Adreno 6xx/7xx 与老 Mali 禁关防缺块" : "排查贴图黑块或错乱时可强制开启",
-            LauncherUi.segmentedControl(this, pal,
+            LauncherUi.textureSegments(this, pal,
                 new String[] { "自动", "关闭", "开启" },
                 new String[] { "auto", "0", "1" },
                 curVerify, stackTexture, new boolean[] { false, lockVerifyOff, false }, new LauncherUi.SegmentListener()
@@ -7869,7 +7869,7 @@ public final class LauncherActivity extends Activity
                     renderActiveTab();
                 }
             })));
-        gpuCard.addView(LauncherUi.insetDivider(this, pal));
+        gpuCard.addView(LauncherUi.vGap(this, 4));
 
         String rawAtlasCpu = mob.containsKey("atlasCpuEncode") ? mob.get("atlasCpuEncode") : "auto";
         String curAtlasCpu = ("0".equals(rawAtlasCpu) || "1".equals(rawAtlasCpu)) ? rawAtlasCpu : "auto";
@@ -7877,7 +7877,7 @@ public final class LauncherActivity extends Activity
         gpuCard.addView(LauncherUi.settingRow(this, pal,
             "图集编码方式",
             lockAtlasGpu ? "Adreno 6xx/7xx 禁切 GPU 防缺块" : "图集编码异常时可切 CPU（重启生效）",
-            LauncherUi.segmentedControl(this, pal,
+            LauncherUi.textureSegments(this, pal,
                 new String[] { "自动", "GPU", "CPU" },
                 new String[] { "auto", "0", "1" },
                 curAtlasCpu, stackTexture, new boolean[] { false, lockAtlasGpu, false }, new LauncherUi.SegmentListener()
@@ -7894,14 +7894,14 @@ public final class LauncherActivity extends Activity
                     renderActiveTab();
                 }
             })));
-        gpuCard.addView(LauncherUi.insetDivider(this, pal));
+        gpuCard.addView(LauncherUi.vGap(this, 4));
 
         String rawTexBuild = mob.containsKey("gpuTextureBuild") ? mob.get("gpuTextureBuild") : "auto";
         String curTexBuild = ("0".equals(rawTexBuild) || "1".equals(rawTexBuild)) ? rawTexBuild : "auto";
         gpuCard.addView(LauncherUi.settingRow(this, pal,
             "单张贴图编码",
             "花图/黑叉可切 CPU，禁强 GPU 以保留安全回退",
-            LauncherUi.segmentedControl(this, pal,
+            LauncherUi.textureSegments(this, pal,
                 new String[] { "自动", "CPU 最稳", "GPU 加速" },
                 new String[] { "auto", "0", "1" },
                 curTexBuild, stackTexture, new boolean[] { false, false, texGuardLocked || texQcomLocked }, new LauncherUi.SegmentListener()
@@ -7919,7 +7919,7 @@ public final class LauncherActivity extends Activity
                     renderActiveTab();
                 }
             })));
-        gpuCard.addView(LauncherUi.insetDivider(this, pal));
+        gpuCard.addView(LauncherUi.vGap(this, 4));
 
         boolean astcOn = !"0".equals(mob.get("astc"));
         gpuCard.addView(guardRowIfLocked(LauncherUi.settingRow(this, pal,
@@ -7935,14 +7935,14 @@ public final class LauncherActivity extends Activity
                 }
             })), texGuardLocked || texQcomLocked, texQcomLocked,
             texQcomLocked ? texQcomAstcReason : "Mali 关 ASTC 显存暴涨 4 倍"));
-        gpuCard.addView(LauncherUi.insetDivider(this, pal));
+        gpuCard.addView(LauncherUi.vGap(this, 4));
 
         String rawFileAq = mob.containsKey("astcQuality") ? mob.get("astcQuality") : "10";
         String curQual = AdvancedOptions.astcQualityValue(rawFileAq);
         gpuCard.addView(guardRowIfLocked(LauncherUi.settingRow(this, pal,
             "ASTC 编码画质",
             "仅天玑/Mali 生效（推荐 10，老 Mali 选 0）",
-            LauncherUi.segmentedControl(this, pal,
+            LauncherUi.textureSegments(this, pal,
                 AdvancedOptions.ASTC_QUALITY.labels(), AdvancedOptions.ASTC_QUALITY.values(),
                 curQual, stackTexture, !texQcomLocked ? new boolean[] { false, false, false, texGuardLocked } : null, new LauncherUi.SegmentListener()
             {
@@ -7958,14 +7958,14 @@ public final class LauncherActivity extends Activity
                     renderActiveTab();
                 }
             })), texQcomLocked, true, texQcomAstcReason));
-        gpuCard.addView(LauncherUi.insetDivider(this, pal));
+        gpuCard.addView(LauncherUi.vGap(this, 4));
 
         String rawFileMb = mob.containsKey("astcCacheMB") ? mob.get("astcCacheMB") : "auto";
         String curMb = AdvancedOptions.ASTC_CACHE.valueOr(rawFileMb, "auto");
         gpuCard.addView(guardRowIfLocked(LauncherUi.settingRow(this, pal,
             "ASTC 磁盘缓存上限",
             "仅天玑/Mali 生效，自动分配 3G~8G",
-            LauncherUi.segmentedControl(this, pal,
+            LauncherUi.textureSegments(this, pal,
                 AdvancedOptions.ASTC_CACHE.labels(), AdvancedOptions.ASTC_CACHE.values(),
                 curMb, stackTexture, new LauncherUi.SegmentListener()
             {
@@ -7976,7 +7976,7 @@ public final class LauncherActivity extends Activity
                     renderActiveTab();
                 }
             })), texQcomLocked, true, texQcomAstcReason));
-        gpuCard.addView(LauncherUi.insetDivider(this, pal));
+        gpuCard.addView(LauncherUi.vGap(this, 4));
 
         gpuCard.addView(LauncherUi.settingRow(this, pal, "清空已生成贴图与图集缓存",
             "重置 TextureCache 与图集记录，下次启动会重新生成干净缓存",
@@ -8002,7 +8002,7 @@ public final class LauncherActivity extends Activity
 
         LinearLayout pngCard = LauncherUi.groupCard(this, pal);
         pngCard.addView(cardHeader("02 // OFFLINE DOWNSCALE", "超大贴图安全瘦身 v2", null));
-        pngCard.addView(LauncherUi.fullDivider(this, pal));
+        pngCard.addView(LauncherUi.vGap(this, 4));
 
         if (texDimMode)
         {
@@ -8021,12 +8021,12 @@ public final class LauncherActivity extends Activity
                         startTexScanTask();
                     }
                 })));
-            pngCard.addView(LauncherUi.insetDivider(this, pal));
+            pngCard.addView(LauncherUi.vGap(this, 4));
         }
 
         pngCard.addView(LauncherUi.settingRow(this, pal, "单边上限",
             "仅处理 Textures/ 普通贴图 · 自动4倍对齐 · 同步缩放遮罩 · 跳过UI/特效/DDS/精灵表",
-            LauncherUi.segmentedControl(this, pal, new String[] { "512", "1024", "2048" }, new String[] { "512", "1024", "2048" },
+            LauncherUi.textureSegments(this, pal, new String[] { "512", "1024", "2048" }, new String[] { "512", "1024", "2048" },
                 String.valueOf(selectedTexMaxDim), new LauncherUi.SegmentListener()
                 {
                     @Override public void onSelect(String v)
@@ -8040,13 +8040,13 @@ public final class LauncherActivity extends Activity
 
         if (texAuditBusy)
         {
-            pngCard.addView(LauncherUi.insetDivider(this, pal));
+            pngCard.addView(LauncherUi.vGap(this, 4));
             pngCard.addView(LauncherUi.settingRow(this, pal, "已有贴图备份体检", "正在核对遮罩一致性、4 倍对齐与 DDS 冲突…",
                 LauncherUi.tag(this, "检测中", pal.inputBg, pal.tertiary)));
         }
         else if (lastTexBackupAudit != null && lastTexBackupAudit.totalBackedUp > 0)
         {
-            pngCard.addView(LauncherUi.insetDivider(this, pal));
+            pngCard.addView(LauncherUi.vGap(this, 4));
             if (lastTexBackupAudit.problemFileCount > 0 || lastTexBackupAudit.unchangedBackupCount > 0)
             {
                 pngCard.addView(LauncherUi.settingRow(this, pal, "旧备份异常体检", TexturePresentation.audit(lastTexBackupAudit),
@@ -8065,7 +8065,7 @@ public final class LauncherActivity extends Activity
                     })));
             }
         }
-        pngCard.addView(LauncherUi.insetDivider(this, pal));
+        pngCard.addView(LauncherUi.vGap(this, 4));
 
         LinearLayout pngBtns = LauncherUi.row(this);
         pngBtns.addView(LauncherUi.neutralButton(this, pal, "扫描", new View.OnClickListener() { @Override public void onClick(View v) { startTexScanTask(); } }));
@@ -10277,7 +10277,9 @@ public final class LauncherActivity extends Activity
 
         // ---- RIGHT COLUMN: Clean 4-Mode Inspector (文件浏览 | 备份查看 | 贴图优化 | 快捷查看) ----
         if ("mods".equals(filesSubView)) filesSubView = "browse";
-        LinearLayout rightCol = LauncherUi.groupCard(this, pal);
+        boolean separateCards = "tex".equals(filesSubView) || "backups".equals(filesSubView);
+        LinearLayout rightCol = separateCards ? new LinearLayout(this) : LauncherUi.groupCard(this, pal);
+        rightCol.setOrientation(LinearLayout.VERTICAL);
         boolean phonePort = isPhonePortrait();
         boolean compactW = isCompactWidth();
 
@@ -10315,7 +10317,13 @@ public final class LauncherActivity extends Activity
             lp.bottomMargin = LauncherUi.dp(this, 10);
             contentContainer.addView(fileTabs(filesSubView), lp);
         } else {
-            toolbar.attach(rightCol);
+            if (separateCards) {
+                LinearLayout tools = LauncherUi.groupCard(this, pal);
+                toolbar.attach(tools);
+                rightCol.addView(tools);
+            } else {
+                toolbar.attach(rightCol);
+            }
         }
 
         if ("backups".equals(filesSubView))

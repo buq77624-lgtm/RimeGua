@@ -161,9 +161,8 @@ final class StorageViews {
                                        LinearLayout parent, String title, View rightAction)
     {
         LinearLayout r = LauncherUi.row(context);
-        r.setBackgroundColor(pal.accentTint);
         r.setPadding(LauncherUi.dp(context, 16), LauncherUi.dp(context, 8), LauncherUi.dp(context, 14), LauncherUi.dp(context, 8));
-        r.addView(LauncherUi.text(context, title, 13f, pal.label, true),
+        r.addView(LauncherUi.text(context, title, 14f, pal.label, true),
             new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         if (rightAction != null) r.addView(rightAction);
         parent.addView(r);
