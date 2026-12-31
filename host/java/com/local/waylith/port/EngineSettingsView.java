@@ -11,6 +11,8 @@ import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
+import java.util.function.Supplier;
+import com.local.waylith.port.EngineMemoryLimits.Choice;
 
 /** Built once per engine tab. The host owns storage, device policy and confirmations. */
 final class EngineSettingsView {
@@ -142,17 +144,62 @@ final class EngineSettingsView {
                 LauncherUi.appleSwitch(context, pal, on, requestChange));
     }
 
-    View astcSwitch() {
+    interface Guard {
+        View wrap(View row, boolean locked, boolean snapdragon, String reason);
+    }
+
+    private View memoryChoice(EngineMemoryLimits limits, Choice choice, String fallback,
+                              BiConsumer<Choice, String> select) {
+        String raw = read.apply(choice.key, fallback);
+        if (choice == Choice.COLD && "5".equals(raw)) raw = "4";
+        String current = choice == Choice.QUALITY ? AdvancedOptions.astcQualityValue(raw)
+                : choice.options.valueOr(raw, fallback);
+        return ui.segment(choice.options, current, limits.blocked(choice), v -> select.accept(choice, v));
+    }
+
+    LinearLayout memory(EngineMemoryLimits limits, Guard guard, Supplier<String> budget,
+                        Supplier<String> audit, BiConsumer<Choice, String> select) {
+        LinearLayout card = ui.section();
+        boolean qcom = limits.snapdragon;
+        String nativeTextures = "骁龙原生 BC7，无需 ASTC";
+        card.addView(guard.wrap(astcSwitch(), limits.guarded(), qcom,
+                qcom ? nativeTextures : "Mali 关 ASTC 显存暴涨 4 倍"));
+        divider(card);
+        card.addView(guard.wrap(memoryChoice(limits, Choice.QUALITY, "10", select), qcom, true, nativeTextures));
+        divider(card);
+        String threads = Runtime.getRuntime().availableProcessors() >= 8 ? "2" : "1";
+        card.addView(guard.wrap(memoryChoice(limits, Choice.THREADS, threads, select), qcom, true, nativeTextures));
+        divider(card);
+        card.addView(guard.wrap(memoryChoice(limits, Choice.CACHE, "auto", select), qcom, true, nativeTextures));
+        divider(card);
+        card.addView(guard.wrap(trimSwitch(), limits.guarded(), qcom, "保持读档裁剪防杀后台"));
+        divider(card);
+        card.addView(memoryChoice(limits, Choice.SWAP, "512", select));
+        divider(card);
+        card.addView(memoryChoice(limits, Choice.COLD, "10", select));
+        divider(card);
+        card.addView(memoryChoice(limits, Choice.POOL, "32", select));
+        divider(card);
+
+        String current = AdvancedOptions.VRAM.valueOr(budget.get(), "auto");
+        card.addView(ui.segment(AdvancedOptions.VRAM, current, limits.blocked(Choice.VRAM), value -> {
+            if (!value.equals(current)) select.accept(Choice.VRAM, value);
+        }));
+        addVramWarning(card, current, audit.get());
+        return card;
+    }
+
+    private View astcSwitch() {
         return toggle("astc", !"0".equals(read.apply("astc", "1")),
                 "ASTC 硬件压缩 (astc)", "仅天玑/Mali 生效，骁龙原生用 BC7");
     }
 
-    View trimSwitch() {
+    private View trimSwitch() {
         return toggle("trimAfterLoad", !"0".equals(read.apply("trimAfterLoad", "1")),
                 "读档后内存裁剪 (trimAfterLoad)", "进图后整理大对象堆并归还空闲页");
     }
 
-    void addVramWarning(LinearLayout memCard, String curVram, String lastVramAudit) {
+    private void addVramWarning(LinearLayout memCard, String curVram, String lastVramAudit) {
         boolean vramRisky = AdvancedOptions.isRelaxedBudget(curVram);
         LinearLayout vramWarnBox = new LinearLayout(context);
         vramWarnBox.setOrientation(LinearLayout.VERTICAL);

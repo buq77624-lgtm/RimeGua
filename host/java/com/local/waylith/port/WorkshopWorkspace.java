@@ -51,42 +51,6 @@ final class WorkshopWorkspace {
         return new LinearLayout.LayoutParams(0, WRAP_CONTENT, weight);
     }
 
-    static final class Panes {
-        final LinearLayout row;
-        final TextView queue, account;
-
-        Panes(LinearLayout row, TextView queue, TextView account) {
-            this.row = row;
-            this.queue = queue;
-            this.account = account;
-        }
-    }
-
-    private TextView tab(String name, int color, int y, View.OnClickListener action) {
-        TextView item = LauncherUi.text(context, name, 12.5f, color, true);
-        item.setGravity(Gravity.CENTER);
-        item.setPadding(dp(10), y, dp(10), y);
-        item.setClickable(true);
-        item.setOnClickListener(action);
-        return item;
-    }
-
-    Panes addPaneSwitch(LinearLayout parent, boolean landscape, View.OnClickListener showQueue,
-                        View.OnClickListener showAccount) {
-        LinearLayout row = LauncherUi.row(context);
-        int y = dp(landscape ? 6 : 8);
-        TextView queue = tab("工坊队列 (0)", pal.primaryInk, y, showQueue);
-        TextView account = tab("账号与连接", pal.secondary, y, showAccount);
-        LinearLayout.LayoutParams first = weighted(1f);
-        first.rightMargin = dp(8);
-        row.addView(queue, first);
-        row.addView(account, weighted(1f));
-        LinearLayout.LayoutParams lp = fill();
-        lp.bottomMargin = dp(landscape ? 5 : 8);
-        parent.addView(row, lp);
-        return new Panes(row, queue, account);
-    }
-
     interface Header {
         View create(String kicker, String title, View badge);
     }
@@ -286,6 +250,25 @@ final class WorkshopWorkspace {
         queue.card.addView(queue.content);
         queue.card.addView(LauncherUi.fullDivider(context, pal));
         return new Status(box, text, progress);
+    }
+
+    ListView queueList() {
+        ListView list = new ListView(context);
+        list.setDivider(null);
+        list.setDividerHeight(0);
+        list.setCacheColorHint(0);
+        list.setScrollingCacheEnabled(false);
+        list.setVerticalScrollBarEnabled(true);
+        list.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        return list;
+    }
+
+    void addPages(LinearLayout container, View browser, Connection connection, Queue queue) {
+        FrameLayout host = new FrameLayout(context);
+        host.addView(browser, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
+        host.addView(connection.scroll, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
+        host.addView(queue.card, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
+        container.addView(host, new LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f));
     }
 
     TextView addList(Queue queue, ListView list) {

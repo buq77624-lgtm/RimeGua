@@ -44,13 +44,19 @@ final class WorkshopQueuePresentation {
     static final class Counts {
         private final int[] counts = new int[Filter.values().length];
 
+        // Only real updates belong on the tab. The queue filter also includes missing and failed items.
+        final int outdated;
+
         Counts(WorkshopStateSnapshot snap) {
+            int updates = 0;
             counts[Filter.ALL.ordinal()] = snap.items.size();
             for (WorkshopItemInfo item : snap.items) {
+                if ("Outdated".equals(item.state)) updates++;
                 Filter bucket = Filter.category(item.state);
                 if (bucket != null) counts[bucket.ordinal()]++;
                 if (item.selected) counts[Filter.SELECTED.ordinal()]++;
             }
+            outdated = updates;
         }
 
         int get(Filter filter) { return counts[filter.ordinal()]; }
@@ -66,7 +72,11 @@ final class WorkshopQueuePresentation {
     final int progress;
 
     WorkshopQueuePresentation(WorkshopStateSnapshot snap, boolean serviceRunning) {
-        counts = new Counts(snap);
+        this(snap, serviceRunning, new Counts(snap));
+    }
+
+    WorkshopQueuePresentation(WorkshopStateSnapshot snap, boolean serviceRunning, Counts counts) {
+        this.counts = counts;
         title = "工坊队列（" + counts.get(Filter.ALL) + "）";
         download = "下载已选 (" + counts.get(Filter.SELECTED) + ")";
         running = serviceRunning && snap.busy;

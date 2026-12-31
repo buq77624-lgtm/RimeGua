@@ -59,26 +59,6 @@ final class WorkshopViews {
         body.addView(buttons);
     }
 
-    static void bindFilters(Context context, LauncherUi.Palette pal, LinearLayout row,
-                            WorkshopQueuePresentation.Counts counts, boolean phone, String current,
-                            java.util.function.Consumer<String> select) {
-        row.removeAllViews();
-        int x = LauncherUi.dp(context, phone ? 8 : 10);
-        int y = LauncherUi.dp(context, phone ? 4.5f : 5);
-        for (WorkshopQueuePresentation.Filter filter : WorkshopQueuePresentation.Filter.values()) {
-            if (filter.ordinal() > 0) row.addView(LauncherUi.hGap(context, phone ? 4 : 6));
-            boolean on = filter.key.equals(current);
-            TextView chip = LauncherUi.text(context, counts.label(filter, phone), phone ? 11f : 11.5f,
-                    on ? 0xFFFFFFFF : pal.secondary, true);
-            chip.setBackground(LauncherUi.roundRect(context, on ? pal.accent : pal.inputBg, on ? 0 : pal.cardBorder, 99f));
-            chip.setPadding(x, y, x, y);
-            chip.setClickable(true);
-            chip.setFocusable(true);
-            chip.setOnClickListener(v -> select.accept(filter.key));
-            row.addView(chip);
-        }
-    }
-
     interface ThumbnailBinder {
         void bind(ImageView image, TextView fallback, LauncherBackend.WorkshopItemInfo item, boolean large);
     }

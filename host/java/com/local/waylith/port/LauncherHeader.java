@@ -1,106 +1,142 @@
 package com.local.waylith.port;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.util.function.Supplier;
+import com.local.waylith.port.LauncherUi.Palette;
 
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
-/** One layout pass. The guide targets the button row even when the task pill sits below it. */
+/** Shared toolbar for all orientations. Only the toolbar itself is a guide target. */
 final class LauncherHeader {
-    private enum Mode { PORTRAIT, LANDSCAPE, COMPACT, WIDE }
-
     final LinearLayout bar;
-    final LinearLayout root;
-    private final Mode mode;
     private final Context context;
-    private final LauncherUi.Palette pal;
+    private final Palette pal;
+    private final LauncherViewport screen;
+    private final TextView version;
+    private TextView launch;
+    private final int side;
 
-    LauncherHeader(Context context, LauncherUi.Palette pal, boolean portrait, boolean landscape, boolean compact) {
+    LauncherHeader(Context context, Palette pal, LauncherViewport screen, Supplier<Bitmap> avatar,
+                   Runnable home, Runnable versions) {
         this.context = context;
         this.pal = pal;
-        mode = portrait ? Mode.PORTRAIT : landscape ? Mode.LANDSCAPE : compact ? Mode.COMPACT : Mode.WIDE;
+        this.screen = screen;
+        side = dp(screen.sideMargin);
         bar = LauncherUi.row(context);
-        if (mode == Mode.PORTRAIT || mode == Mode.COMPACT) {
-            root = new LinearLayout(context);
-            root.setOrientation(LinearLayout.VERTICAL);
-            root.addView(bar);
-        } else {
-            root = bar;
-        }
-    }
+        bar.setPadding(side, dp(screen.landscape ? 3 : 7), side, dp(5));
+        boolean small = screen.phone || screen.narrow;
+        bar.addView(icon(small, home));
+        bar.addView(LauncherUi.hGap(context, 7));
 
-    private int dp(float size) {
-        return LauncherUi.dp(context, size);
-    }
-
-    void addBrand(View icon, View title, int sidePx, boolean shortHeight) {
-        int top, bottom, gap;
-        switch (mode) {
-            case PORTRAIT:  top = 6; bottom = 4; gap = 6; break;
-            case LANDSCAPE: top = 5; bottom = 4; gap = 8; break;
-            case COMPACT:   top = 8; bottom = 6; gap = 8; break;
-            default: top = shortHeight ? 8 : 14; bottom = shortHeight ? 6 : 10; gap = 12;
+        LinearLayout title = new LinearLayout(context);
+        title.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout line = LauncherUi.row(context);
+        TextView name = LauncherUi.text(context, "环世界", small ? 15.5f : 18f, pal.label, true);
+        if (pal.ba) {
+            LauncherUi.attachLeadingBitmap(context, name, small ? 20f : 24f, avatar.get(), pal.dark);
+        } else if (pal.gemini) {
+            LauncherUi.attachLeadingSparkle(context, name, small ? 13f : 15f, true, false, pal.accent);
         }
-        bar.setPadding(sidePx, dp(top), sidePx, dp(bottom));
-        bar.addView(icon);
-        bar.addView(LauncherUi.hGap(context, gap));
+        name.setSingleLine(true);
+        click(name, home);
+        line.addView(name);
+        line.addView(LauncherUi.hGap(context, small ? 5 : 8));
+        version = LauncherUi.goldTag(context, pal, "");
+        version.setSingleLine(true);
+        if (screen.portrait) {
+            version.setTextSize(10.5f);
+            version.setPadding(dp(7), dp(3), dp(7), dp(3));
+        }
+        click(version, versions);
+        line.addView(version);
+        title.addView(line);
+        if (!small && !screen.shortHeight) {
+            title.addView(LauncherUi.kicker(context, pal, pal.ba
+                    ? "夏莱 // " + (pal.dark ? "S.C.H.A.L.E 普拉娜" : "S.C.H.A.L.E 阿罗娜")
+                    : "RIMEGUA // SPATIAL LAUNCHER"));
+        }
         bar.addView(title, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
     }
 
-    void addTasks(View tasks, int sidePx) {
-        boolean stacked = root != bar;
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(stacked ? MATCH_PARENT : WRAP_CONTENT, WRAP_CONTENT);
-        if (stacked) {
-            lp.leftMargin = lp.rightMargin = sidePx;
+    private int dp(float value) { return LauncherUi.dp(context, value); }
+
+    private void click(View view, Runnable action) {
+        view.setClickable(true);
+        view.setOnClickListener(v -> action.run());
+        LauncherUi.attachPressMotion(view);
+    }
+
+    private View icon(boolean small, Runnable home) {
+        FrameLayout wrap = new FrameLayout(context);
+        wrap.setBackground(LauncherUi.roundRect(context, pal.card, pal.cardBorder, 10f));
+        wrap.setElevation(dp(pal.dark ? 0 : 2));
+        int pad = dp(small ? 3 : 4);
+        wrap.setPadding(pad, pad, pad, pad);
+        ImageView image = new ImageView(context);
+        try { image.setImageDrawable(context.getApplicationInfo().loadIcon(context.getPackageManager())); }
+        catch (Throwable ignored) {}
+        int size = dp(small ? 24 : 30);
+        wrap.addView(image, new FrameLayout.LayoutParams(size, size));
+        click(wrap, home);
+        return wrap;
+    }
+
+    void attach(LinearLayout shell, View progress, Runnable appearance, Runnable settings, Runnable start) {
+        if (!screen.separateProgress) {
+            bar.addView(progress);
+            bar.addView(LauncherUi.hGap(context, 8));
+        }
+        TextView theme = LauncherUi.neutralButton(context, pal, "外观", v -> appearance.run());
+        TextView tools = LauncherUi.tintedButton(context, pal, "设置", v -> settings.run());
+        launch = LauncherUi.primaryButton(context, pal, "启动", v -> start.run());
+        if (screen.actionIcons) {
+            theme.setCompoundDrawables(new PanelIcon(PanelIcon.SUN, pal.label, dp(15)), null, null, null);
+            tools.setCompoundDrawables(new PanelIcon(PanelIcon.SETTINGS, pal.accent, dp(15)), null, null, null);
+        }
+        int horizontal = dp(screen.portrait ? 10 : 14);
+        for (TextView button : new TextView[]{theme, tools, launch}) {
+            button.setPadding(horizontal, 0, horizontal, 0);
+            button.setSingleLine(true);
+            button.setTextSize(screen.phone ? 13 : 14);
+            button.setMinimumHeight(dp(screen.landscape ? 34 : 39));
+            button.setCompoundDrawablePadding(dp(4));
+            bar.addView(LauncherUi.hGap(context, 5));
+            bar.addView(button);
+        }
+        shell.addView(bar);
+        if (screen.separateProgress) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
+            lp.leftMargin = lp.rightMargin = side;
             lp.bottomMargin = dp(4);
-        } else {
-            lp.rightMargin = dp(mode == Mode.LANDSCAPE ? 6 : 8);
+            shell.addView(progress, lp);
         }
-        root.addView(tasks, lp);
     }
 
-    private void addBeforeLaunch(TextView button, int gap) {
-        bar.addView(button);
-        bar.addView(LauncherUi.hGap(context, gap));
-    }
-
-    private void smallButton(TextView button, int gap) {
-        button.setTextSize(mode == Mode.COMPACT ? 12f : 11.5f);
-        int x = dp(mode == Mode.PORTRAIT ? 9 : 10);
-        int y = dp(mode == Mode.PORTRAIT ? 6 : mode == Mode.LANDSCAPE ? 5 : 6.5f);
-        button.setPadding(x, y, x, y);
-        addBeforeLaunch(button, gap);
-    }
-
-    void addActions(TextView advanced, TextView theme, TextView launch, boolean narrow, boolean shortHeight,
-                    View.OnClickListener more, View.OnClickListener guide, View.OnClickListener logs,
-                    View.OnClickListener sources) {
-        int x, y;
-        if (mode == Mode.WIDE) {
-            addBeforeLaunch(advanced, 8);
-            addBeforeLaunch(LauncherUi.neutralButton(context, pal, "引导", guide), 8);
-            addBeforeLaunch(LauncherUi.neutralButton(context, pal, "日志", logs), 8);
-            addBeforeLaunch(LauncherUi.neutralButton(context, pal, "开源", sources), 8);
-            addBeforeLaunch(theme, 10);
-            x = dp(22);
-            y = dp(shortHeight ? 7.5f : 9.5f);
+    void bind(Palette colors, LauncherBackend.DashboardStats stats, boolean home, boolean shortLaunch) {
+        if (stats.gameProcessRunning) {
+            version.setText("运行中 · " + HomeViews.shortVersion(stats.gameVersion));
+            version.setBackground(LauncherUi.roundRect(context, colors.greenTint, 0, 99f));
+            version.setTextColor(colors.green);
+        } else if (stats.gameReady) {
+            version.setText(HomeViews.shortVersion(stats.gameVersion));
+            version.setBackground(LauncherUi.roundRect(context, colors.accentTint, 0, 99f));
+            version.setTextColor(colors.accent);
         } else {
-            int gap = mode == Mode.PORTRAIT ? 5 : 6;
-            smallButton(advanced, gap);
-            if (mode == Mode.COMPACT) smallButton(theme, gap);
-            smallButton(LauncherUi.neutralButton(context, pal, "更多", more), gap);
-            if (mode == Mode.LANDSCAPE) smallButton(theme, gap);
-            launch.setTextSize(mode == Mode.COMPACT ? 12.5f : 12f);
-            switch (mode) {
-                case PORTRAIT: x = dp(11); y = dp(6.5f); break;
-                case LANDSCAPE: x = dp(14); y = dp(5.5f); break;
-                default: x = dp(narrow ? 12 : 16); y = dp(7);
-            }
+            version.setText("未导入");
+            version.setBackground(LauncherUi.roundRect(context, colors.orangeTint, 0, 99f));
+            version.setTextColor(colors.orange);
         }
-        launch.setPadding(x, y, x, y);
-        bar.addView(launch);
+        if (launch == null) return;
+        launch.setText(stats.gameProcessRunning ? (shortLaunch ? "回游戏" : "回到游戏")
+                : (shortLaunch ? "启动" : "开始游戏"));
+        launch.setVisibility(home || (!stats.gameReady && !stats.gameProcessRunning) ? View.GONE : View.VISIBLE);
     }
 }
