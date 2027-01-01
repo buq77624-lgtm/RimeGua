@@ -4,20 +4,55 @@ import android.app.Dialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.view.Window;
+import android.graphics.drawable.ColorDrawable;
 import static com.local.waylith.port.LauncherUi.*;
 
-/** One dialog per palette. Changes are applied and the sheet reopened by the activity. */
+/** Palette edits reuse the same window and scroll position. */
 final class AppearanceSheet {
     private final Context context;
-    private final Palette palette;
+    private Palette palette;
     private final LinearLayout body;
-    private Dialog dialog;
+    private final Dialog dialog;
+    private final ScrollView scroll;
+    private final LinearLayout panel;
+    private int position;
 
     AppearanceSheet(Context context, Palette palette) {
         this.context = context;
         this.palette = palette;
         body = new LinearLayout(context);
         body.setOrientation(LinearLayout.VERTICAL);
+        dialog = new Dialog(context);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        panel = new LinearLayout(context);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(context,16);
+        panel.setPadding(pad,pad,pad,pad);
+        scroll = new ScrollView(context) {
+            @Override protected void onMeasure(int width,int height) {
+                int limit = (int)(getResources().getDisplayMetrics().heightPixels * .62f);
+                super.onMeasure(width,MeasureSpec.makeMeasureSpec(limit,MeasureSpec.AT_MOST));
+            }
+        };
+        scroll.addView(body);
+        dialog.setContentView(panel);
+        dialog.getWindow().setBackgroundDrawable(new ColorDrawable(0));
+    }
+
+    void begin(Palette next) {
+        position = dialog.isShowing() ? scroll.getScrollY() : 0;
+        palette = next;
+        body.removeAllViews();
+        panel.removeAllViews();
+        panel.setBackground(roundRect(context,next.card | 0xff000000,next.cardBorder,20));
+        LinearLayout header = row(context);
+        header.addView(text(context,"外观与动画",18,next.label,true),new LinearLayout.LayoutParams(0,-2,1));
+        header.addView(tintedButton(context,next,"完成",v -> dialog.dismiss()));
+        panel.addView(header);
+        panel.addView(vGap(context,12));
+        panel.addView(scroll);
     }
 
     private void heading(String title) {
@@ -30,7 +65,6 @@ final class AppearanceSheet {
         body.addView(segmentedControl(context, palette, new String[]{"极简", "双子星", "夏莱 BA"},
                 new String[]{"default", "gemini", "ba"}, palette.uiStyle, true, value -> {
                     if (value.equals(palette.uiStyle)) return;
-                    dialog.dismiss();
                     style.onSelect(value);
                 }));
         body.addView(vGap(context, 14));
@@ -39,7 +73,6 @@ final class AppearanceSheet {
         body.addView(segmentedControl(context, palette, new String[]{"浅色", "深色"},
                 new String[]{"light", "dark"}, current, true, value -> {
                     if (current.equals(value)) return;
-                    dialog.dismiss();
                     mode.onSelect(value);
                 }));
         body.addView(vGap(context, 12));
@@ -63,7 +96,7 @@ final class AppearanceSheet {
         body.addView(settingRow(context, palette, "启动动画", ThemeLabels.splashLabel(current),
                 appleSwitch(context, palette, enabled, () -> {
                     toggle.run();
-                    open(refresh);
+                    refresh.run();
                 })));
         LinearLayout actions = row(context);
         actions.addView(neutralButton(context, palette, "样式", v -> open(style)));
@@ -74,7 +107,14 @@ final class AppearanceSheet {
         body.addView(actions);
     }
 
+    void close() { dialog.dismiss(); }
+
     void show() {
-        dialog = showAppleDialog(context, "外观与动画", "", body, "完成", false, null, null, null);
+        if (!dialog.isShowing()) {
+            dialog.show();
+            dialog.getWindow().setLayout(dialogWidthPx(context,440),-2);
+            animateSheetEnter(panel);
+        } else ThemeTransition.fade(body);
+        scroll.post(() -> scroll.scrollTo(0,position));
     }
 }

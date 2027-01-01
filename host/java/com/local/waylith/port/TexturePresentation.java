@@ -49,8 +49,7 @@ final class TexturePresentation {
     static String scan(LauncherBackend.TextureScanResult scan) {
         return scan == null
             ? "点击扫描安全排查超限贴图"
-            : ("可安全压缩 " + scan.oversizedCount + " 张（同步遮罩 " + scan.pairedMaskCount
-                + " · 预计省显存 " + LauncherBackend.formatBytes(scan.estimatedVramSavedBytes)
+            : ("可优化 " + scan.oversizedCount + " 张（独立 PNG · 预计省显存 " + LauncherBackend.formatBytes(scan.estimatedVramSavedBytes)
                 + " · 跳过DDS " + scan.skippedDdsCount + "/不安全 " + scan.skippedUnsafeCount + "）");
     }
 }

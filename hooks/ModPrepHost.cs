@@ -90,8 +90,10 @@ namespace PortHooks
 		}
 
 		/// <summary>Prepares a mod's folder now (the import does this for each mod it installs).</summary>
-		public static ModPrep.Result Prepare(string root, Action<string> log)
-		{
+		public static ModPrep.Result Prepare(string root, Action<string> log) => PrepareVersion(root,log,null);
+
+        private static ModPrep.Result PrepareVersion(string root, Action<string> log, Version game)
+        {
 			lock (gate)
 			{
 				if (resolver == null)
@@ -100,14 +102,14 @@ namespace PortHooks
 					resolver = ModPrep.NewResolver(new[] { AppContext.BaseDirectory, Path.GetDirectoryName(typeof(object).Assembly.Location) });
 				}
 				seen[root] = null;
-				return ModPrep.PrepareFolder(root, resolver, log);
+				return ModPrep.PrepareFolder(root, resolver, log, game);
 			}
 		}
 
 		/// <summary>Prepare, with the report as text for the game side (which knows no type of this assembly but PortPlatform).</summary>
 		public static string PrepareForImport(string root, Version game, out string[] problems)
 		{
-			ModPrep.Result result = Prepare(root, line => Console.WriteLine("[port17] mod prep: " + line));
+			ModPrep.Result result = PrepareVersion(root, line => Console.WriteLine("[port17] mod prep: " + line),game);
 			problems = result.ProblemsThatMatter(game).ToArray();
 			return result.ToString();
 		}

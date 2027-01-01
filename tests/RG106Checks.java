@@ -43,6 +43,7 @@ public class RG106Checks {
         System.out.println("PASS nested version folders and sibling mods");
         File dir=new File(base,"mod");
         File dll=put(dir,"1.7/RU/Assemblies/Test.rimunity","abc");
+        put(dir,"LoadFolders.xml","<loadFolders><v1.7><li>1.7/RU</li><li>1.7/Compat</li></v1.7></loadFolders>");
         String stamp="v16\n1.7/RU/Assemblies/Test.rimunity\t3\n";
         put(dir,".port17-prepared",stamp);
         check(ModPrepStatus.verified(dir,stamp));
@@ -50,6 +51,7 @@ public class RG106Checks {
             File ui=new File(base,name+"-mod");
             String uiPath="Versions/1.7/Assemblies/"+name;
             put(ui,uiPath,"new");
+            put(ui,"LoadFolders.xml","<loadFolders><v1.7><li>Versions/1.7</li></v1.7></loadFolders>");
             String old="v16\n"+uiPath+"\t3";
             String done="v16+deps\n"+uiPath+"\t3";
             put(ui,".port17-prepared",old);

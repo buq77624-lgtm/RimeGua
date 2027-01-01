@@ -6,8 +6,8 @@ import android.widget.*;
 
 /** Home surface and its inline editor share the very same children. */
 final class HomeEditor extends ViewGroup {
-    private final View[] parts=new View[8];
-    private final int[] xx=new int[8], yy=new int[8], origin=new int[2];
+    private final View[] parts=new View[HomeLayout.NAMES.length];
+    private final int[] xx=new int[HomeLayout.NAMES.length], yy=new int[HomeLayout.NAMES.length], origin=new int[2];
     private final HomeLayout model;
     private final ScrollView scroll;
     private final int gap;
@@ -136,7 +136,7 @@ final class HomeEditor extends ViewGroup {
         if(action==MotionEvent.ACTION_MOVE){
             rawX=e.getRawX();rawY=e.getRawY();position(true);
         }else if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL||action==MotionEvent.ACTION_POINTER_DOWN){
-            if(action!=MotionEvent.ACTION_UP)model.sections=new DashboardOrder(8,before);
+            if(action!=MotionEvent.ACTION_UP)model.sections=new DashboardOrder(HomeLayout.NAMES.length,before);
             moving=-1;
             removeCallbacks(pan);
             getParent().requestDisallowInterceptTouchEvent(false);

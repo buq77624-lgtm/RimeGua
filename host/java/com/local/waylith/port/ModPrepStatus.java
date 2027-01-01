@@ -22,33 +22,43 @@ final class ModPrepStatus {
         boolean prepared;
     }
 
-    // Full prechecks and freshly indexed mods use one directory walk for both
-    // counts and validation. Include sibling version folders not in the old stamp.
+    // Mirror ModPrep.SelectedFiles. Only descend below Assemblies in selected load roots.
     static Inventory inspect(File root, String stamp) {
         Inventory result = new Inventory();
-        visit(root, 0, result);
+        try {
+            Set<String> seen = new HashSet<>();
+            for (File load : ModLoadFolders.roots(root)) {
+                File assemblies = ModLoadFolders.child(load,"Assemblies");
+                if (assemblies==null || !assemblies.isDirectory()) continue;
+                int branch=ModLoadFolders.target(root);
+                for (File d=load; d!=null && !d.equals(root);d=d.getParentFile()) {
+                    int v=ModLoadFolders.version(d.getName());
+                    if (v>=0) { branch=v; break; }
+                }
+                visit(assemblies,"",branch,result,seen);
+            }
+        } catch(Exception e) { result.readable=false; }
         result.prepared = result.readable && !result.files.isEmpty() && verified(root, stamp, result.files);
         return result;
     }
 
-    private static void visit(File dir, int depth, Inventory inventory) {
-        if (depth > 6) return;
-        File[] children = dir.listFiles();
-        if (children == null) { inventory.readable = false; return; }
-        for (File f : children) {
-            String name = f.getName().toLowerCase(Locale.ROOT);
-            if (name.startsWith(".") || name.equals("textures") || name.equals("languages") ||
-                    name.equals("sounds") || name.equals("defs") || name.equals("patches") ||
-                    name.equals("source") || name.equals("about") ||
-                    (name.equals("rimunityruntime") && new File(f, "runtime.json").isFile())) continue;
-            if (f.isDirectory()) visit(f, depth+1, inventory);
-            else if (assembly(name)) inventory.files.add(f);
+    private static void visit(File dir,String prefix,int branch,Inventory inv,Set<String> seen) {
+        File[] children=dir.listFiles();
+        if (children==null) { inv.readable=false; return; }
+        for (File f:children) {
+            String name=f.getName().toLowerCase(Locale.ROOT);
+            if (name.startsWith(".") || java.nio.file.Files.isSymbolicLink(f.toPath())) continue;
+            if (f.isDirectory()) {
+                int v=ModLoadFolders.version(name);
+                if (v>=0 && v!=branch || name.equals("rimunityruntime") && new File(f,"runtime.json").isFile()) continue;
+                visit(f,prefix+name+"/",branch,inv,seen);
+            } else if (assembly(name) && seen.add(prefix+name)) inv.files.add(f);
         }
     }
 
-    /** Cached dashboard refresh checks known folders without a new tree traversal. */
+    /** Recheck the effective load plan even if the stamp itself has not changed. */
     static boolean verified(File root, String stamp) {
-        return verified(root, stamp, null);
+        return current(stamp) && inspect(root,stamp).prepared;
     }
 
     private static boolean verified(File root, String stamp, Set<File> inventory) {
@@ -57,7 +67,6 @@ final class ModPrepStatus {
             String[] lines=stamp.split("\\r?\\n");
             if (lines.length<2) return false;
             boolean checkedDependencies="v16+deps".equals(lines[0].trim());
-            HashMap<File,Integer> folders=new HashMap<>();
             HashSet<File> listed=new HashSet<>();
             long written=new File(root,".port17-prepared").lastModified();
             for (int i=1;i<lines.length;i++) {
@@ -77,20 +86,8 @@ final class ModPrepStatus {
                 for (File d=parent;d!=null && !d.equals(root);d=d.getParentFile())
                     if ("RimUnityRuntime".equalsIgnoreCase(d.getName()) && new File(d,"runtime.json").isFile())
                         return false;
-                folders.put(parent,folders.getOrDefault(parent,0)+1);
             }
-            if (inventory != null) {
-                if (!listed.containsAll(inventory)) return false;
-                if (listed.size() == inventory.size()) return true;
-            }
-            for (Map.Entry<File,Integer> e:folders.entrySet()) {
-                String[] files=e.getKey().list();
-                if (files==null) return false;
-                int n=0;
-                for (String name:files) if (assembly(name) && new File(e.getKey(),name).isFile()) n++;
-                if (n!=e.getValue()) return false;
-            }
-            return true;
+            return listed.equals(inventory);
         } catch (RuntimeException e) {return false;}
     }
     static String owner(String name, Set<String> roots) {

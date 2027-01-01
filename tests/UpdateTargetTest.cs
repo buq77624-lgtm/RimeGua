@@ -9,7 +9,7 @@ namespace PortHooks
 {
     internal static class PortPlatform
     {
-        public static bool IsModAssembly(string path) => false;
+        public static bool HasModAssemblies(string path,int major,int minor) => false;
         public static void ReleaseModPrep() {}
         public static string PrepareModFolder(string d,int a,int b,out string[] errors)
             => throw new InvalidOperationException();

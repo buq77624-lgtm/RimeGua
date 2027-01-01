@@ -1,0 +1,43 @@
+#if STEAM_POLICY_TEST
+using System;
+using System.IO;
+using SteamKit2;
+using PortWorkshop;
+
+namespace SteamKit2
+{
+    internal enum EResult { TryAnotherCM, ServiceUnavailable, Busy, Timeout, Fail, NoConnection, RemoteDisconnect,
+        InvalidPassword, Expired, AccountLoginDeniedThrottle, RateLimitExceeded, LoggedInElsewhere }
+}
+
+internal static class SteamPolicyTest
+{
+    static void Check(bool value) { if (!value) throw new Exception("invalid Steam startup or retry policy"); }
+    public static void Main()
+    {
+        string dir=Directory.CreateDirectory("test-mode").FullName;
+        string saved=Path.Combine(dir,"account.gcm");
+        Check(!SteamMode.Restore(dir,false));
+        SteamMode.Save(dir,true);
+        Check(!SteamMode.Restore(dir,false));
+        File.WriteAllBytes(saved,new byte[]{1});
+        Check(SteamMode.Restore(dir,false) && !SteamMode.Restore(dir,true));
+        SteamMode.Save(dir,false);
+        Check(!SteamMode.Restore(dir,false) && File.Exists(saved));
+        SteamMode.Save(dir,true);
+        File.Delete(saved);
+        Check(!SteamMode.Restore(dir,false));
+        foreach(var e in new[]{EResult.Busy,EResult.Timeout,EResult.NoConnection,EResult.RemoteDisconnect,EResult.TryAnotherCM})
+            Check(SteamRetry.Transient(e));
+        foreach(var e in new[]{EResult.Expired,EResult.AccountLoginDeniedThrottle,EResult.RateLimitExceeded,EResult.InvalidPassword,EResult.LoggedInElsewhere})
+            Check(!SteamRetry.Transient(e));
+        int previous=0;
+        for(int i=1;i<100;i++) {
+            int delay=SteamRetry.Delay(i,0);
+            Check(delay>=previous && delay<=30000 && SteamRetry.Delay(i,-1)==delay+511);
+            previous=delay;
+        }
+        Console.WriteLine("PASS personal restore, anonymous persistence, cooldown, retry classification and capped delays");
+    }
+}
+#endif

@@ -47,7 +47,6 @@ namespace PortWorkshop
 		public const uint App = 294100;
 
 		private static SteamClient client;
-		private static CallbackManager manager;
 		private static SteamUser user;
 		private static SteamApps apps;
 		private static SteamContent content;
@@ -101,7 +100,25 @@ namespace PortWorkshop
 		public static volatile string ActiveCdnHost = "";
 
 		private static int wsConsecutiveFailures;
-		private static int connectingInProgress;
+		private static long connectingInProgress;
+        private static long retryEpoch;
+        private static int retryCount;
+        private static void ScheduleRetry(bool immediate = false)
+        {
+            long epoch = Interlocked.Increment(ref retryEpoch);
+            int delay = immediate ? 350 : SteamRetry.Delay(Interlocked.Increment(ref retryCount), Environment.TickCount);
+            State = SessionState.Connecting;
+            ConnectPhase = "连接中断，" + ((delay+999)/1000) + " 秒后尝试备用节点";
+            Task.Delay(delay).ContinueWith(_ => {
+                lock (starting) {
+                    if (epoch != Interlocked.Read(ref retryEpoch) || connected || (!wanted && !checking)) return;
+#if HEADLESS_WORKSHOP
+                    if (SteamAccess.Blocked(PrivateDir)) { BlockLogin(); return; }
+#endif
+                    ConnectAgain();
+                }
+            });
+        }
 		private static long connectAttemptSeq;
 		private static volatile bool switchRequested;
 		private static readonly HashSet<string> badCmEndpoints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -186,7 +203,13 @@ namespace PortWorkshop
 		private static int logOnAttempts;
 		private static readonly object serversLock = new object();
 
-		private static string BestCmFile => Path.Combine(PrivateDir, "best_cm.txt");
+		private static string BestCmFile => Path.Combine(PrivateDir,
+#if HEADLESS_WORKSHOP
+            Guest ? "guest_cm.txt" : "personal_cm.txt"
+#else
+            "best_cm.txt"
+#endif
+        );
 
 		private sealed class HybridServerListProvider : IServerListProvider
 		{
@@ -310,12 +333,18 @@ namespace PortWorkshop
 			if ("off".Equals(m, StringComparison.OrdinalIgnoreCase)) return ProtocolTypes.Tcp;
 			if ("ws".Equals(m, StringComparison.OrdinalIgnoreCase)) return ProtocolTypes.WebSocket;
 			if ("all".Equals(m, StringComparison.OrdinalIgnoreCase)) return ProtocolTypes.WebSocket | ProtocolTypes.Tcp;
-			return wsConsecutiveFailures >= 2 ? (ProtocolTypes.WebSocket | ProtocolTypes.Tcp) : ProtocolTypes.WebSocket;
+			return ProtocolTypes.WebSocket | ProtocolTypes.Tcp;
 		}
 
 		private static SteamConfiguration BuildConfiguration()
 		{
-			var provider = new HybridServerListProvider(Path.Combine(PrivateDir, "servers"));
+			var provider = new HybridServerListProvider(Path.Combine(PrivateDir,
+#if HEADLESS_WORKSHOP
+                Guest ? "servers" : "personal_servers"
+#else
+                "servers"
+#endif
+            ));
 			return SteamConfiguration.Create(b =>
 			{
 				b.WithMachineInfoProvider(machine)
@@ -371,6 +400,13 @@ namespace PortWorkshop
 			lock (starting)
 			{
 				old = client;
+                Interlocked.Increment(ref retryEpoch);
+                Interlocked.Increment(ref connectAttemptSeq);
+                Interlocked.Exchange(ref connectingInProgress,0);
+                State = SessionState.Off;
+                Interlocked.Increment(ref authOpSeq);
+                endAsked = false;
+                CancelAuth();
 				client = null;
 				connected = false;
 				ConnectedHost = "";
@@ -381,7 +417,6 @@ namespace PortWorkshop
 			{
 				try
 				{
-					endAsked = true;
 					old.Disconnect();
 				}
 				catch (Exception) { }
@@ -422,23 +457,23 @@ namespace PortWorkshop
 			SteamClient created = new SteamClient(configuration);
 			client = created;
 
-			manager = new CallbackManager(created);
+			var callbacks = new CallbackManager(created);
 			user = created.GetHandler<SteamUser>();
 			apps = created.GetHandler<SteamApps>();
 			content = created.GetHandler<SteamContent>();
 			publishedFiles = created.GetHandler<SteamUnifiedMessages>().CreateService<PublishedFile>();
 			cdn = new Client(created);
-			manager.Subscribe<SteamClient.ConnectedCallback>(OnConnected);
-			manager.Subscribe<SteamClient.DisconnectedCallback>(OnDisconnected);
-			manager.Subscribe<SteamUser.LoggedOnCallback>(OnLoggedOn);
-			manager.Subscribe<SteamUser.LoggedOffCallback>(OnLoggedOff);
+			callbacks.Subscribe<SteamClient.ConnectedCallback>(cb => { if (ReferenceEquals(client,created)) OnConnected(cb); });
+			callbacks.Subscribe<SteamClient.DisconnectedCallback>(cb => { if (ReferenceEquals(client,created)) OnDisconnected(cb); });
+			callbacks.Subscribe<SteamUser.LoggedOnCallback>(cb => { if (ReferenceEquals(client,created)) OnLoggedOn(cb); });
+			callbacks.Subscribe<SteamUser.LoggedOffCallback>(cb => { if (ReferenceEquals(client,created)) OnLoggedOff(cb); });
 			pump = new Thread(() =>
 			{
 				while (ReferenceEquals(client, created))
 				{
 					try
 					{
-						manager.RunWaitCallbacks(TimeSpan.FromMilliseconds(200));
+						callbacks.RunWaitCallbacks(TimeSpan.FromMilliseconds(200));
 					}
 					catch (Exception e)
 					{
@@ -478,7 +513,7 @@ namespace PortWorkshop
 		{
 			try
 			{
-				if (!File.Exists(BestCmFile)) return null;
+				if (!File.Exists(BestCmFile) || DateTime.UtcNow-File.GetLastWriteTimeUtc(BestCmFile)>TimeSpan.FromDays(1)) return null;
 				string[] parts = File.ReadAllText(BestCmFile).Trim().Split('|');
 				if (parts.Length >= 2 && !string.IsNullOrWhiteSpace(parts[0]) && int.TryParse(parts[1], out int port) && port > 0)
 				{
@@ -520,12 +555,14 @@ namespace PortWorkshop
 
 		private static void StartFastConnect()
 		{
-			if (Interlocked.CompareExchange(ref connectingInProgress, 1, 0) != 0)
-			{
-				return;
-			}
-			long myAttempt = Interlocked.Increment(ref connectAttemptSeq);
-			SteamClient targetClient = client;
+			long myAttempt;
+            lock (starting) {
+                if (Interlocked.Read(ref connectingInProgress)!=0) return;
+                myAttempt = Interlocked.Increment(ref connectAttemptSeq);
+                Interlocked.Exchange(ref connectingInProgress,myAttempt);
+                Interlocked.Increment(ref retryEpoch);
+            }
+            SteamClient targetClient = client;
 			Task.Run(async () =>
 			{
 				try
@@ -537,7 +574,7 @@ namespace PortWorkshop
 					{
 						ConnectPhase = "检查代理 (" + proxyHost + ":" + proxyPort + ")…";
 						int pMs = await ProbeTcpRttAsync(proxyHost, proxyPort, 1600).ConfigureAwait(false);
-						if (targetClient == null || !ReferenceEquals(client, targetClient) || connected) return;
+						if (targetClient == null || !ReferenceEquals(client, targetClient) || connected || (!wanted && !checking)) return;
 						if (pMs == int.MaxValue)
 						{
 							ConnectPhase = "代理端口未响应：" + proxyHost + ":" + proxyPort;
@@ -578,6 +615,7 @@ namespace PortWorkshop
 							if (badCmEndpoints.Contains(hp)) return;
 						}
 						bool ws = (rec.ProtocolTypes & ProtocolTypes.WebSocket) != 0;
+                        if (ws && candidates.Count >= 9 && (wsConsecutiveFailures>=2 || NetMode=="all") && (DesiredProtocols() & ProtocolTypes.Tcp) != 0) return;
 						if ("ws".Equals(NetMode, StringComparison.OrdinalIgnoreCase) && !ws) return;
 						if (wsConsecutiveFailures < 2 && !"all".Equals(NetMode, StringComparison.OrdinalIgnoreCase) && !ws) return;
 						if (seen.Add(hp + ":" + (ws ? "W" : "T")))
@@ -607,6 +645,7 @@ namespace PortWorkshop
 						{
 							foreach (ServerRecord r in targetClient.Servers.GetAllEndPoints())
 							{
+                                if ((r.ProtocolTypes & ProtocolTypes.Tcp)==0) continue;
 								AddCandidate(r);
 							}
 						}
@@ -636,7 +675,7 @@ namespace PortWorkshop
 					}
 
 					var best = results.Where(x => x.ms < int.MaxValue)
-						.OrderBy(x => x.c.isWs ? 0 : 1)
+						.OrderBy(x => x.c.isWs == (wsConsecutiveFailures < 2 || wsConsecutiveFailures % 2 != 0) ? 0 : 1)
 						.ThenBy(x => x.ms)
 						.FirstOrDefault();
 
@@ -663,11 +702,12 @@ namespace PortWorkshop
 				catch (Exception e)
 				{
 					Log("fast-connect failed: " + e.Message);
-					try { targetClient?.Connect(); } catch (Exception) { }
+					if (ReferenceEquals(client,targetClient) && myAttempt==Interlocked.Read(ref connectAttemptSeq)
+                        && !connected && (wanted || checking)) ScheduleRetry();
 				}
 				finally
 				{
-					Interlocked.Exchange(ref connectingInProgress, 0);
+					Interlocked.CompareExchange(ref connectingInProgress, 0, myAttempt);
 				}
 			});
 		}
@@ -701,7 +741,7 @@ namespace PortWorkshop
 		{
 #if HEADLESS_WORKSHOP
 			if (SteamAccess.Blocked(PrivateDir)) return;
-			if (Guest && !wanted) { wanted = true; if (!connected) { Connect(); return; } }
+			if (!wanted) { wanted = true; logOnAttempts = retryCount = 0; if (!connected) { Connect(); return; } }
 #endif
 			if ("off".Equals(NetMode, StringComparison.OrdinalIgnoreCase))
 			{
@@ -723,7 +763,12 @@ namespace PortWorkshop
 			ConnectedPingMs = -1;
 			ConnectPhase = "正在切换备用 Steam 节点…";
 			Message = "";
-			if (client != null && (connected || State == SessionState.Connecting))
+			if (!connected && State == SessionState.Connecting) {
+                switchRequested = false;
+                RebuildAndReconnect();
+                return;
+            }
+            if (client != null && connected)
 			{
 				try
 				{
@@ -743,16 +788,18 @@ namespace PortWorkshop
 		public static void Stop()
 		{
 			wanted = false;
+			Interlocked.Increment(ref retryEpoch);
 			Interlocked.Increment(ref authOpSeq);
 #if !HEADLESS_WORKSHOP
 			passwordAuthActive = false;
 			ClearPendingAuth();
 #endif
 			CancelAuth();
-			if (client != null && connected && !checking)
-			{
-				Disconnect();
-			}
+			if (!checking)
+            {
+                State = SessionState.Off;
+                if (client != null && connected) Disconnect();
+            }
 		}
 
 		private static void Disconnect()
@@ -761,11 +808,27 @@ namespace PortWorkshop
 			client?.Disconnect();
 		}
 
-		private static void OnConnected(SteamClient.ConnectedCallback callback)
+		private static void WatchLogin()
+        {
+            // Only time out the Steam logon RPC. A user approving Steam Guard may take much longer.
+            SteamClient target = client;
+            long attempt = Interlocked.Read(ref connectAttemptSeq);
+            Task.Delay(25000).ContinueWith(_ => {
+                if (!ReferenceEquals(client,target) || attempt!=Interlocked.Read(ref connectAttemptSeq)
+                    || State!=SessionState.LoggingOn || !connected || (!wanted && !checking)) return;
+                MarkCurrentServerBad();
+                ClearBestCm();
+                wsConsecutiveFailures++;
+                logOnElsewhere=true;
+                try { target.Disconnect(); } catch (Exception) { }
+            });
+        }
+
+        private static void OnConnected(SteamClient.ConnectedCallback callback)
 		{
 			connected = true;
+			Interlocked.Increment(ref retryEpoch);
 			switchRequested = false;
-			wsConsecutiveFailures = 0;
 			Message = "";
 			if (client?.CurrentEndPoint != null)
 			{
@@ -773,7 +836,6 @@ namespace PortWorkshop
 				if (!string.IsNullOrEmpty(h))
 				{
 					ConnectedHost = h + ":" + p;
-					SaveBestCm(client.CurrentEndPoint, ConnectedPingMs);
 				}
 			}
 			ConnectPhase = "已连接 " + ConnectedHost + "，验证登录中…";
@@ -790,6 +852,7 @@ namespace PortWorkshop
 			if (Guest) {
 				Account = "游客";
 				State = SessionState.LoggingOn;
+                WatchLogin();
 				user.LogOnAnonymous();
 				return;
 			}
@@ -824,6 +887,7 @@ namespace PortWorkshop
 		private static void OnDisconnected(SteamClient.DisconnectedCallback callback)
 		{
 			connected = false;
+            Interlocked.Increment(ref authOpSeq);
 			bool asked = endAsked;
 			endAsked = false;
 			bool forceSwitch = switchRequested;
@@ -834,7 +898,7 @@ namespace PortWorkshop
 			{
 				logOnElsewhere = false;
 				State = SessionState.Connecting;
-				Task.Delay(350).ContinueWith(_ => ConnectAgain());
+				ScheduleRetry(forceSwitch);
 			}
 			else if (wanted && !callback.UserInitiated)
 			{
@@ -842,13 +906,15 @@ namespace PortWorkshop
 				State = SessionState.Connecting;
 				ConnectPhase = "连接中断，正在优选备用节点重连…";
 				Message = Texts.Say("和 Steam 的连接断了，正在换节点重连……", "The connection to Steam was lost, reconnecting...");
-				Task.Delay(1500).ContinueWith(_ => ConnectAgain());
+				if (!string.IsNullOrEmpty(ConnectedHost)) lock (badCmEndpoints) badCmEndpoints.Add(ConnectedHost);
+                ClearBestCm();
+                ScheduleRetry();
 			}
 			else if (wanted && asked)
 			{
 				State = SessionState.Connecting;
 				Message = "";
-				StartFastConnect();
+				ScheduleRetry();
 			}
 			else
 			{
@@ -872,6 +938,7 @@ namespace PortWorkshop
 				}
 				if (wanted || checking)
 				{
+                    if (Interlocked.Read(ref connectingInProgress)!=0) { ScheduleRetry(); return; }
 					StartFastConnect();
 				}
 				else
@@ -889,6 +956,7 @@ namespace PortWorkshop
 				if (!wanted) { Disconnect(); return; }
 #endif
 				logOnAttempts = 0;
+				retryCount = 0;
 				wsConsecutiveFailures = 0;
 				cellId = PreferredCellId > 0 ? PreferredCellId : callback.CellID;
 				State = SessionState.Online;
@@ -902,15 +970,20 @@ namespace PortWorkshop
 
 #if HEADLESS_WORKSHOP
 			if (SteamAccess.Limit(callback.Result, PrivateDir)) { BlockLogin(); return; }
-			if (Guest) {
+			if (Guest && (!SteamRetry.Transient(callback.Result) || logOnAttempts >= 6)) {
 				wanted = false;
 				State = SessionState.SignedOut;
 				Message = "Steam 未接受游客连接（" + callback.Result + "），未使用个人账号";
 				return;
 			}
 #endif
-			bool transient = callback.Result == EResult.TryAnotherCM || callback.Result == EResult.ServiceUnavailable || callback.Result == EResult.Busy || callback.Result == EResult.Timeout || callback.Result == EResult.Fail;
-			if (transient && logOnAttempts < 6 && TryReadLogin(out _, out _))
+			bool transient = SteamRetry.Transient(callback.Result);
+            if (transient && logOnAttempts < 6 &&
+#if HEADLESS_WORKSHOP
+                (Guest || TryReadLogin(out _, out _)))
+#else
+                TryReadLogin(out _, out _))
+#endif
 			{
 				logOnAttempts++;
 				Message = Texts.Say("这台 Steam 服务器没接受，换一台再试……", "That Steam server did not take it, trying another...");
@@ -968,6 +1041,17 @@ namespace PortWorkshop
 		private static void OnLoggedOff(SteamUser.LoggedOffCallback callback)
 		{
 			Log("signed off by Steam: " + callback.Result);
+#if HEADLESS_WORKSHOP
+            if (SteamAccess.Limit(callback.Result,PrivateDir)) { BlockLogin(); return; }
+            if (endAsked || switchRequested || logOnElsewhere) return;
+            if (wanted && SteamRetry.Transient(callback.Result)) {
+                logOnElsewhere = true;
+                State = SessionState.Connecting;
+                client.Disconnect();
+                return;
+            }
+            wanted = false;
+#endif
 			refusal = "signed off by Steam (" + callback.Result + ")";
 			State = SessionState.SignedOut;
 			Message = Texts.Say("Steam 让这次登录下线了（" + callback.Result + "）。", "Steam signed this session off (" + callback.Result + ").");
@@ -984,6 +1068,7 @@ namespace PortWorkshop
 			ConnectPhase = "正在完成个人账号登录…";
 #endif
 			State = SessionState.LoggingOn;
+            WatchLogin();
 			user.LogOn(new SteamUser.LogOnDetails
 			{
 				Username = account,
@@ -1252,7 +1337,7 @@ namespace PortWorkshop
 		public static void Restart()
 		{
 #if HEADLESS_WORKSHOP
-			if (Guest || !wanted || SteamAccess.Blocked(PrivateDir) || State != SessionState.SignedOut) return;
+			if (Guest || SteamAccess.Blocked(PrivateDir) || State != SessionState.SignedOut) return;
 			if (!connected) { Start(); return; }
 			wanted = true;
 #endif

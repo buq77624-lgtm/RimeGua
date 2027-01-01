@@ -613,7 +613,8 @@ public final class LauncherActivity extends Activity
         renderActiveTab();
         skipNextResumeRender = true;
 
-        if (!splashPlayedThisProcess && sp.getBoolean("splash_enabled", true))
+        boolean returning = launchIntent != null && launchIntent.getBooleanExtra(CloudLifecycle.AFTER,false);
+        if (!returning && !splashPlayedThisProcess && sp.getBoolean("splash_enabled", true))
         {
             splashPlayedThisProcess = true;
             showLaunchSplash();
@@ -622,10 +623,11 @@ public final class LauncherActivity extends Activity
         {
             showLaunchNoticeOrGuide();
         }
-        uiHandler.postDelayed(new Runnable()
-        {
-            @Override public void run() { maybeTriggerDailyWorkshopUpdateCheck(); }
-        }, 2400L);
+        if (sp.getBoolean("guestWorkshopEnabled", false) && !LauncherBackend.isGameProcessRunning(this)) {
+            if (!isProcessRunning(":workshop")) startWorkshopServiceInternal(true);
+            else sendWsSimpleCmd("resume_mode");
+        }
+        if (!returning) uiHandler.postDelayed(dailyCheck,2400L);
     }
 
     @Override
@@ -725,6 +727,8 @@ public final class LauncherActivity extends Activity
     @Override
     protected void onDestroy()
     {
+        uiHandler.removeCallbacks(dailyCheck);
+        if (appearanceSheet != null) appearanceSheet.close();
         if (guardDialog != null) { guardDialog.dismiss(); guardDialog = null; }
         if (launchNotice != null) {
             launchNotice.dismiss();
@@ -906,14 +910,21 @@ public final class LauncherActivity extends Activity
         catch (Throwable ignored) {}
     }
 
-    private void toggleAppearance(boolean dark)
+    private void refreshPalette()
     {
-        ThemeMode.save(getSharedPreferences(PREFS, MODE_PRIVATE),pal.uiStyle,dark);
+        ThemeTransition position = new ThemeTransition(rootFrame);
         pal = LauncherUi.currentPalette(this);
         applySystemBarColors();
         buildRootView();
         if (activeTab == TAB_WORKSHOP) refreshLocalWorkshopDirsAsync();
         renderActiveTab();
+        position.restore(rootFrame);
+    }
+
+    private void toggleAppearance(boolean dark)
+    {
+        ThemeMode.save(getSharedPreferences(PREFS, MODE_PRIVATE),pal.uiStyle,dark);
+        refreshPalette();
     }
 
     private void syncBackdropFromPrefs()
@@ -1126,11 +1137,7 @@ public final class LauncherActivity extends Activity
     {
         String clean = ThemeLabels.normalize(style);
         ThemeMode.select(getSharedPreferences(PREFS, MODE_PRIVATE),clean);
-        pal = LauncherUi.currentPalette(this);
-        applySystemBarColors();
-        buildRootView();
-        if (activeTab == TAB_WORKSHOP) refreshLocalWorkshopDirsAsync();
-        renderActiveTab();
+        refreshPalette();
     }
 
     private void showSplashStylePickerDialog()
@@ -1478,12 +1485,19 @@ public final class LauncherActivity extends Activity
     private void showSettings() {
         LauncherSettings menu = new LauncherSettings(this,pal);
         menu.group("显示与个性化");
-        menu.add("游戏显示区域",GameArea.read(this).summary()+" · 横屏测试四角","黑边 圆角 R角 安全区 边距 裁切 屏幕",this::showDisplayArea);
+        menu.add("游戏显示区域",GameArea.read(this).summary()+" · 框选与全屏预览","黑边 圆角 R角 安全区 边距 裁切 屏幕 预览 框选",this::showDisplayArea);
         menu.add("外观与动画",ThemeLabels.styleLabel(pal.uiStyle,pal.dark)+" · "+(pal.dark?"深色":"浅色"),"夜间 日间 白天 夜晚 黑暗 明暗 主题 风格 双子星 夏莱 蔚蓝档案 BA 壁纸 背景 启动动画",this::showAppearance);
         menu.add("自定义首页","拖动排序、显示或隐藏模块","主页 布局 恢复默认",this::showLayoutMenu);
         menu.overlay("画面与帧率","帧率上限、挖孔避让、兼容模式","高级功能 FPS 全面屏 摄像头 刘海",()->showEngineSection(0));
         menu.overlay("触控与按键","键鼠、触摸容错和 HUD","高级功能 手势 鼠标 键盘 按钮",()->showEngineSection(4));
         menu.group("游戏与存档");
+        menu.add("退出游戏后",CloudLifecycle.returns(this) ? "返回启动器" : "返回系统桌面",
+            "关闭 游戏 退回 主页", () -> LauncherUi.showAppleChoiceListDialog(this,"退出游戏后",
+                "只影响游戏菜单中的正常退出。切到后台、崩溃和模组重启不会跳回启动器。",
+                java.util.Arrays.asList("返回系统桌面","返回启动器"),CloudLifecycle.returns(this) ? 1 : 0,
+                i -> { if (i == 0 || i == 1) LauncherBackend.setKv(LauncherBackend.uiConfigFile(this),CloudLifecycle.RETURN,String.valueOf(i)); }));
+        menu.add("Steam 云存档","手动上传、下载与恢复",
+            "上传 下载 账号 同步历史 冲突",this::showCloudSaves);
         menu.add("游戏版本","导入本体、切换版本、绑定模组方案","DLC 覆盖 迁移 ZIP",()->openPage(TAB_VER,"versions"));
         menu.add("其他启动器","查看已安装的启动器与扫描目录","安装包 APK",()->openPage(TAB_VER,"launchers"));
         menu.add("导入存档","选择 .rws 文件或存档包","存档 ZIP",this::pickSaveFiles);
@@ -1520,9 +1534,12 @@ public final class LauncherActivity extends Activity
         menu.show();
     }
 
+    private AppearanceSheet appearanceSheet;
     private void showAppearance() {
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        AppearanceSheet sheet = new AppearanceSheet(this, pal);
+        if (appearanceSheet == null) appearanceSheet = new AppearanceSheet(this, pal);
+        AppearanceSheet sheet = appearanceSheet;
+        sheet.begin(pal);
         sheet.theme(style -> { toggleUiStyle(style); showAppearance(); },
                 mode -> { toggleAppearance("dark".equals(mode)); showAppearance(); });
         sheet.wallpaper(prefs.getString("ba_bg_style", "auto"), this::showBgPresetPickerDialog);
@@ -1644,7 +1661,7 @@ public final class LauncherActivity extends Activity
         String customBgInit = LauncherBackend.hasCustomWallpaper(this)
             ? LauncherBackend.customWallpaperFile(this).getAbsolutePath() : "";
         backdrop = new AmbientBackdropView(this, pal.dark, pal.uiStyle, bgPresetInit, customBgInit, bgStampInit, bgOpInit, bgDimInit);
-        backdrop.transitionToTab(activeTab);
+        backdrop.setPagePosition(activeTab);
         rootFrame.addView(backdrop, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // Layer 1: Vertical workspace (Adaptive Top Bar + Full-Width Bento / Viewport)
@@ -1818,6 +1835,7 @@ public final class LauncherActivity extends Activity
         applyWindowInsetsToShell();
         setContentView(rootFrame);
         rootFrame.requestApplyInsets();
+        dockHighlighted = -1;
         dockPos = activeTab;
         updateDockSelection();
         updateHeaderAndDockMeta();
@@ -2137,23 +2155,22 @@ public final class LauncherActivity extends Activity
 
     private void bringGameTaskToFront()
     {
-        if (isProcessRunning(":workshop"))
-        {
-            if (wsSnapshot == null || !wsSnapshot.busy)
-            {
-                try
-                {
-                    Intent stopWs = new Intent(this, WorkshopService.class);
-                    stopWs.setAction(WorkshopService.ACTION_STOP);
-                    startService(stopWs);
-                }
-                catch (Throwable ignored) {}
-            }
-            else
-            {
-                toast("工坊仍在后台下载中");
-            }
-        }
+        if (CloudSavesDialog.busy(wsSnapshot)) { toast("请等待云存档任务完成"); return; }
+        if (LauncherBackend.isGameProcessRunning(this)) { enterGame(null); return; }
+        final String ticket = nextTicket;
+        uiHandler.removeCallbacks(dailyCheck);
+        CloudLifecycle.prepare(this,() -> {
+            if (!launcherResumed || isFinishing() || isDestroyed() || handedOffToGame) return;
+            if (LauncherTaskManager.hasExclusiveGameCoreTask()) { toast("游戏文件正在处理，请稍候"); return; }
+            enterGame(ticket);
+        });
+    }
+
+    private final Runnable dailyCheck = this::maybeTriggerDailyWorkshopUpdateCheck;
+    boolean cloudLaunchResumed() { return launcherResumed; }
+
+    private void enterGame(String ticket)
+    {
         SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
         boolean splashOn = sp.getBoolean("splash_enabled", true);
         String splashStyle = sp.getString("splash_style", LaunchSplashOverlay.STYLE_DEFAULT);
@@ -2162,7 +2179,7 @@ public final class LauncherActivity extends Activity
 
         handedOffToGame = true;
         Intent intent = new Intent(this, MainActivity.class);
-        if (nextTicket!=null) {intent.putExtra("save_ticket",nextTicket); nextTicket=null;}
+        if (ticket!=null) intent.putExtra("save_ticket",ticket);
         intent.putExtra("splash_enabled", splashOn);
         intent.putExtra("splash_style", splashStyle);
         intent.putExtra("splash_text", splashPhrase);
@@ -2839,7 +2856,7 @@ public final class LauncherActivity extends Activity
             editStrip = bar;
             mainShellRef.addView(bar,mainShellRef.indexOfChild(swipeFrame));
             LinearLayout hidden = LauncherUi.row(this);
-            for(int id=1;id<8;id++) {
+            for(int id=1;id<HomeLayout.NAMES.length;id++) {
                 if(layout.shown(id) || (id==7 && !pal.ba && !pal.gemini)) continue;
                 final int module=id;
                 hidden.addView(LauncherUi.tintedButton(this,pal,"＋ "+HomeLayout.NAMES[id],v->{
@@ -2972,7 +2989,16 @@ public final class LauncherActivity extends Activity
                 v -> { showFilesPane("tex"); },
                 v -> { showFilesPane("browse"); });
 
-        View[] panels = {layoutDraft==null ? homeShortcuts(controls, poster) : poster, profile, right, leftCtrl, rightCtrl, workshop, appearance, companion};
+        LinearLayout cloud = controls.panel(cardHeader("STEAM CLOUD", "云存档", null));
+        cloud.addView(LauncherUi.text(this, "按需选择一份存档，传输前核对大小和时间。", 12f, pal.secondary, false));
+        cloud.addView(LauncherUi.vGap(this,10));
+        LinearLayout cloudActions = LauncherUi.row(this);
+        cloudActions.addView(LauncherUi.tintedButton(this,pal,"从云端下载",v -> showCloudSaves(-1)),new LinearLayout.LayoutParams(0,-2,1));
+        cloudActions.addView(LauncherUi.hGap(this,8));
+        cloudActions.addView(LauncherUi.tintedButton(this,pal,"上传到云端",v -> showCloudSaves(1)),new LinearLayout.LayoutParams(0,-2,1));
+        cloud.addView(cloudActions);
+        cloud.addView(LauncherUi.neutralButton(this,pal,"全部存档与历史",v -> showCloudSaves()));
+        View[] panels = {layoutDraft==null ? homeShortcuts(controls, poster) : poster, profile, right, leftCtrl, rightCtrl, workshop, appearance, companion, cloud};
         int gap = phone ? 10 : 14;
         board = new HomeEditor(this,pal,contentScroll,layout,panels,!isCompactWidth(),layoutDraft!=null,gap,
             () -> renderActiveTab(), () -> {
@@ -3413,7 +3439,7 @@ public final class LauncherActivity extends Activity
             }
 
             @Override public void trimIdle() {
-                if (isProcessRunning(":workshop") && (wsSnapshot == null || !wsSnapshot.busy))
+                if (isProcessRunning(":workshop") && (wsSnapshot == null || !wsSnapshot.busy) && !CloudSavesDialog.busy(wsSnapshot))
                 {
                     LauncherBackend.stopSubProcess(LauncherActivity.this, ":workshop");
                 }
@@ -4187,7 +4213,13 @@ public final class LauncherActivity extends Activity
         return verCol;
     }
 
-    private void showCloudSaves() {
+    private void showCloudSaves() { showCloudSaves(0); }
+
+    private void showCloudSaves(int direction) {
+        new CloudSavesDialog(this, pal, this::openSteamCloudPage, this::refreshStatsAsync).show(direction);
+    }
+
+    private void openSteamCloudPage() {
         VersionLibraryView.confirmCloudPage(this, pal, () -> {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW,
@@ -6592,7 +6624,7 @@ public final class LauncherActivity extends Activity
         String badgeTxt;
         int badgeBg, badgeFg;
         if (!svcRunning) { badgeTxt = "未启动"; badgeBg = pal.inputBg; badgeFg = pal.secondary; }
-        else if ("Online".equals(st)) { badgeTxt = snap.personal ? "个人订阅" : "游客在线"; badgeBg = pal.greenTint; badgeFg = pal.green; }
+        else if ("Online".equals(st)) { badgeTxt = snap.personal ? "个人在线" : "游客在线"; badgeBg = pal.greenTint; badgeFg = pal.green; }
         else if ("NeedCode".equals(st) || "WaitingApproval".equals(st)) { badgeTxt = "需验证"; badgeBg = pal.orangeTint; badgeFg = pal.orange; }
         else if ("Authenticating".equals(st)) { badgeTxt = "验证中"; badgeBg = pal.accentTint; badgeFg = pal.accent; }
         else if ("LoggingOn".equals(st)) { badgeTxt = "登录中"; badgeBg = pal.accentTint; badgeFg = pal.accent; }
@@ -6636,18 +6668,23 @@ public final class LauncherActivity extends Activity
     private void populateWorkshopAuthBody(LinearLayout authBody, boolean svcRunning, LauncherBackend.WorkshopStateSnapshot snap, String st)
     {
         authBody.removeAllViews();
+        boolean remember = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("guestWorkshopEnabled",false);
+        boolean saved = new File(getFilesDir(),"steam/account.gcm").isFile();
+        String mode = saved && "personal".equals(LauncherBackend.readUtf8(new File(getFilesDir(),"steam/start-mode")).trim())
+                ? "个人账号" : "匿名";
+        authBody.addView(LauncherUi.text(this, "下次启动 · " + (remember ? mode : "不连接") +
+                "。登录成功后记住个人账号，切到匿名会保留加密记录，退出登录会清除记录。",12f,pal.secondary,false));
+        authBody.addView(LauncherUi.vGap(this,8));
         if (!svcRunning)
         {
             TextView intro = LauncherUi.text(this,
-                "游客可浏览公开模组并尝试下载。个人账号仅用于读取订阅，下载权限由 Steam 决定。",
+                "游客可浏览公开模组并尝试下载。个人账号用于读取订阅和手动同步存档。",
                 12f, pal.secondary, false);
             intro.setLineSpacing(LauncherUi.dp(this, 3.5f), 1f);
             authBody.addView(intro);
             authBody.addView(LauncherUi.vGap(this, 12));
-            authBody.addView(LauncherUi.goldButton(this, pal, "以游客身份连接", new View.OnClickListener()
-            {
-                @Override public void onClick(View v) { startWorkshopService(); }
-            }));
+            if (saved) authBody.addView(LauncherUi.tintedButton(this,pal,"恢复个人登录",v -> startAs("personal")));
+            authBody.addView(LauncherUi.goldButton(this, pal, "以匿名身份连接", v -> startAs("guest")));
             if (snap.valid && !snap.message.isEmpty())
             {
                 authBody.addView(LauncherUi.vGap(this, 8));
@@ -6663,12 +6700,13 @@ public final class LauncherActivity extends Activity
                     12f, pal.secondary, false));
             authBody.addView(LauncherUi.vGap(this, 12));
             LinearLayout actions = LauncherUi.row(this);
-            if (ready && !snap.cooldown) {
-                actions.addView(LauncherUi.tintedButton(this, pal, "连接个人订阅", v ->
+            if (!snap.cooldown) {
+                actions.addView(LauncherUi.tintedButton(this, pal, "连接个人账号", v ->
                     LauncherUi.showAppleDialog(this, "连接 Steam 个人账号",
-                        "第三方登录存在账号风险。仅用于查询订阅，下载仍走游客连接。优先使用加密登录记录，也可选择 App 验证或扫码。",
+                        "第三方登录存在账号风险。个人账号可读取订阅，并在你确认后传输云存档。模组下载仍走游客连接。优先使用加密登录记录，也可选择 App 验证或扫码。",
                         null, "继续", false, () -> sendWsSimpleCmd("personal_login"), "取消", null)));
-            } else if (!snap.cooldown) {
+            }
+            if (!ready && !snap.cooldown) {
                 actions.addView(LauncherUi.tintedButton(this, pal, "重新连接", v -> sendWsSimpleCmd("switch_node")));
             }
             actions.addView(LauncherUi.hGap(this, 8));
@@ -6676,13 +6714,13 @@ public final class LauncherActivity extends Activity
             authBody.addView(scrollWrap(actions));
             authBody.addView(LauncherUi.vGap(this, 8));
             authBody.addView(LauncherUi.neutralButton(this, pal, "清除个人登录记录", v ->
-                LauncherUi.showAppleDialog(this, "清除登录记录", "下次连接订阅时需重新登录，可用 App 验证或扫码。", null,
+                LauncherUi.showAppleDialog(this, "清除登录记录", "下次连接个人账号时需重新登录，可用 App 验证或扫码。", null,
                         "清除", true, () -> sendWsSimpleCmd("sign_out"), "取消", null)));
         }
         else if ("Online".equals(st))
         {
             authBody.addView(LauncherUi.text(this, "当前账号：" + (!snap.account.isEmpty() ? snap.account : "Steam 用户"), 14f, pal.label, true));
-            TextView onlineHint = LauncherUi.text(this, "个人账号只读取订阅，模组下载继续使用游客连接。", 11.5f, pal.secondary, false);
+            TextView onlineHint = LauncherUi.text(this, "可读取订阅，或前往「存档」手动同步云存档。模组下载使用游客连接。", 11.5f, pal.secondary, false);
             onlineHint.setPadding(0, LauncherUi.dp(this, 4), 0, LauncherUi.dp(this, 10));
             authBody.addView(onlineHint);
 
@@ -6700,6 +6738,8 @@ public final class LauncherActivity extends Activity
             authBody.addView(LauncherUi.vGap(this, 8));
 
             LinearLayout r2 = LauncherUi.row(this);
+            r2.addView(LauncherUi.tintedButton(this,pal,"切到匿名并记住",v -> sendWsSimpleCmd("back_to_guest")));
+            r2.addView(LauncherUi.hGap(this,6));
             r2.addView(LauncherUi.neutralButton(this, pal, "退出登录", new View.OnClickListener()
             {
                 @Override public void onClick(View v) { sendWsSimpleCmd("sign_out"); toast("正在退出个人账号"); }
@@ -6838,7 +6878,7 @@ public final class LauncherActivity extends Activity
                 v -> toggleWsAccel(!accelNow), v -> {
                     if (!svcRunning)
                     {
-                        startWorkshopService();
+                        startWorkshopServiceInternal(false);
                     }
                     else
                     {
@@ -7418,15 +7458,21 @@ public final class LauncherActivity extends Activity
         {
             org.json.JSONObject o = new org.json.JSONObject();
             o.put("cmd", cmd);
-            if ("personal_login".equals(cmd)) o.put("expires", System.currentTimeMillis() + 15000L);
+            if ("personal_login".equals(cmd) || "resume_mode".equals(cmd)) o.put("expires", System.currentTimeMillis() + 15000L);
             LauncherBackend.sendWorkshopCommand(this, o);
         }
         catch (Throwable ignored) {}
     }
 
-    private void startWorkshopService()
-    {
-        startWorkshopServiceInternal(false);
+    private void startAs(String mode) {
+        File dir = new File(getFilesDir(),"steam");
+        try {
+            dir.mkdirs();
+            File file = new File(dir,"start-mode");
+            LauncherBackend.writeUtf8Atomic(file,mode);
+            if (!mode.equals(LauncherBackend.readUtf8(file).trim())) throw new java.io.IOException();
+            startWorkshopServiceInternal(false);
+        } catch(Exception failure) { toast("未能保存登录方式，请检查空间后重试"); }
     }
 
     private void startWorkshopServiceInternal(boolean silent)
@@ -7485,6 +7531,7 @@ public final class LauncherActivity extends Activity
 
     private void stopWorkshopService()
     {
+        if (CloudSavesDialog.busy(wsSnapshot)) { toast("请等待云存档任务完成"); return; }
         try
         {
             Intent i = new Intent(this, WorkshopService.class);
@@ -7776,7 +7823,7 @@ public final class LauncherActivity extends Activity
         }
 
         pngCard.addView(LauncherUi.settingRow(this, pal, "单边上限",
-            "仅处理 Textures/ 普通贴图 · 自动4倍对齐 · 同步缩放遮罩 · 跳过UI/特效/DDS/精灵表",
+            "仅缩放独立 PNG，保持比例与 4 倍对齐。跳过配对遮罩、方向图、UI 和 DDS。",
             LauncherUi.textureSegments(this, pal, new String[] { "512", "1024", "2048" }, new String[] { "512", "1024", "2048" },
                 String.valueOf(selectedTexMaxDim), new LauncherUi.SegmentListener()
                 {
@@ -7882,8 +7929,7 @@ public final class LauncherActivity extends Activity
                         onBackgroundTaskResult(appCtx, TAB_FILES, null, "已中止超大贴图扫描");
                         return;
                     }
-                    final String msg = "可安全压缩 " + res.oversizedCount + " 张（同步遮罩 " + res.pairedMaskCount
-                        + " 张），预计省显存 " + LauncherBackend.formatBytes(res.estimatedVramSavedBytes)
+                    final String msg = "可优化 " + res.oversizedCount + " 张，预计省显存 " + LauncherBackend.formatBytes(res.estimatedVramSavedBytes)
                         + "；已跳过 DDS " + res.skippedDdsCount + " / 非安全贴图 " + res.skippedUnsafeCount
                         + "（已有备份 " + res.backedUpCount + " 张）";
                     if (res.oversizedCount > 0)
@@ -7968,7 +8014,7 @@ public final class LauncherActivity extends Activity
                     final LauncherBackend.TextureBackupAudit audit = LauncherBackend.auditBackedUpTextures(appCtx);
                     String msg = item.isCancelled()
                         ? ("已中止还原（已还原 " + n + " 张）")
-                        : ("已还原 " + n + " 张原始贴图并清理旧缓存");
+                        : ("已还原 " + n + " 张原始贴图，保留 " + audit.totalBackedUp + " 份备份（文件已变更、缺失或无法写入）");
                     if (item.isCancelled()) item.cancelled(msg);
                     else item.complete(msg, null, null);
                     onBackgroundTaskResult(appCtx, TAB_FILES, new Runnable()
