@@ -99,17 +99,16 @@ namespace PortWorkshop
         static HttpRequestMessage Request(HttpMethod method, bool secure, string host, string path,
             IEnumerable<(string Name,string Value)> headers, HttpContent content = null)
         {
-            if (!secure || string.IsNullOrEmpty(host) || string.IsNullOrEmpty(path) || !path.StartsWith("/") ||
-                !Uri.TryCreate("https://" + host + path,UriKind.Absolute,out var uri) ||
-                !string.IsNullOrEmpty(uri.UserInfo) || !(uri.Authority.Equals(host,StringComparison.OrdinalIgnoreCase) ||
-                    (uri.IsDefaultPort && (uri.Host + ":443").Equals(host,StringComparison.OrdinalIgnoreCase))))
-                throw new CloudError("Steam 未提供可用的 HTTPS 传输地址");
+            if (!CloudEndpoint.TryCreate(secure,host,path,out var uri))
+                throw new CloudError("云存档传输地址未经确认，已停止传输。请刷新或更新启动器。");
             var request = new HttpRequestMessage(method,uri) { Content = content };
             foreach (var (name,value) in headers)
             {
+                if (string.IsNullOrEmpty(name) || value == null || value.Contains('\r') || value.Contains('\n'))
+                    throw new CloudError("云存档传输头格式异常");
                 switch (name.ToLowerInvariant())
                 {
-                    case "host": case "content-length": case "transfer-encoding": case "connection": continue;
+                    case "proxy-authorization": case "cookie": case "host": case "content-length": case "transfer-encoding": case "connection": continue;
                 }
                 if (!request.Headers.TryAddWithoutValidation(name,value))
                     content?.Headers.TryAddWithoutValidation(name,value);

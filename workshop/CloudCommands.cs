@@ -16,7 +16,7 @@ namespace PortWorkshop
         internal static bool Busy => Volatile.Read(ref running) != 0;
 
         // The launcher never supplies a filesystem path, cloud URL or account credentials.
-        internal static void Request(string ipc, JsonElement command, Func<bool> enabled)
+        internal static void Request(string ipc, string root, JsonElement command, Func<bool> enabled)
         {
             if (!Guid.TryParseExact(command.GetProperty("req").GetString(),"N",out var req)) return;
             var args = command.Clone();
@@ -44,7 +44,6 @@ namespace PortWorkshop
                     }
                     else if (cmd == "cloud_list")
                     {
-                        string root = Directory.GetParent(ipc).FullName;
                         var next = new CloudSaves(Path.Combine(root,"home","unity3d",CloudSaves.Folder,"Saves"),storage,
                             operation => HeadlessInstall.WithGameFiles(Downloads.ModsFolder,operation));
                         var journal = next.journal = CloudJournal.Open(Session.PrivateDir,user);

@@ -49,7 +49,7 @@ public final class WorkshopService extends Service
         }
 
         final File ext = getExternalFilesDir(null);
-        monitorProgress(new File(ext, "workshop_ipc/state.json"));
+        monitorProgress(new File(LauncherBackend.workshopPrivateDir(this), "state.json"));
         final String libdir = getApplicationInfo().nativeLibraryDir;
         final String tmp = new File(getFilesDir(), "tmp").getPath();
 
@@ -201,7 +201,7 @@ public final class WorkshopService extends Service
     {
         try
         {
-            File ipc = new File(getExternalFilesDir(null), "workshop_ipc");
+            File ipc = LauncherBackend.workshopPrivateDir(this);
             ipc.mkdirs();
             File tmp = new File(ipc, "cmd_9999999999999_stop.json.tmp");
             File dst = new File(ipc, "cmd_9999999999999_stop.json");
@@ -228,11 +228,11 @@ public final class WorkshopService extends Service
         }, 2500L);
     }
 
-    private static void writeStatusSnapshot(File ext, String sessionState, String message)
+    private void writeStatusSnapshot(File ext, String sessionState, String message)
     {
         try
         {
-            File ipc = new File(ext, "workshop_ipc");
+            File ipc = LauncherBackend.workshopPrivateDir(this);
             ipc.mkdirs();
             File dst = new File(ipc, "state.json");
             String escaped = message != null ? message.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ") : "";
@@ -245,11 +245,11 @@ public final class WorkshopService extends Service
         catch (Throwable ignored) {}
     }
 
-    private static void writeErrorSnapshot(File ext, String message)
+    private void writeErrorSnapshot(File ext, String message)
     {
         try
         {
-            File ipc = new File(ext, "workshop_ipc");
+            File ipc = LauncherBackend.workshopPrivateDir(this);
             ipc.mkdirs();
             File dst = new File(ipc, "state.json");
             String escaped = message != null ? message.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ") : "未知错误";

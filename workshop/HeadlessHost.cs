@@ -232,12 +232,14 @@ namespace PortWorkshop
 #if !UPDATE_TEST
 	/// <summary>
 	/// Standalone headless Steam Workshop service entry point running inside ":workshop" CoreCLR process.
-	/// Communicates with the Android Launcher UI via atomic JSON files under &lt;ext&gt;/workshop_ipc/.
+	/// Commands, session state and cloud replies are private. Public catalog and queue paths stay unchanged.
 	/// </summary>
 	internal static class HeadlessHost
 	{
 		private static string ipcDir;
 		private static string stateFile;
+        private static string privateIpc;
+        private static string releaseAck = "";
 		private static volatile bool personalMode;
         private static bool rememberOnSuccess;
         private static string ModeFile => Path.Combine(Session.PrivateDir,"start-mode");
@@ -299,10 +301,15 @@ namespace PortWorkshop
 
 			string extDir = args[0];
 			ipcDir = Path.Combine(extDir, "workshop_ipc");
-			stateFile = Path.Combine(ipcDir, "state.json");
+			privateIpc = Directory.CreateDirectory(Path.Combine(Session.PrivateDir,"ipc")).FullName;
+            stateFile = Path.Combine(privateIpc, "state.json");
 			Directory.CreateDirectory(ipcDir);
 
-			foreach (string stale in Directory.GetFiles(ipcDir, "cloud_*.json*"))
+			// Retire only transient data from the old external mailbox. Never execute old commands.
+            foreach (string name in new[] { "state.json", "state.json.tmp" })
+                try { File.Delete(Path.Combine(ipcDir,name)); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            foreach (string dir in new[] { ipcDir, privateIpc })
+            foreach (string stale in Directory.GetFiles(dir, "cloud_*.json*"))
 				try { File.Delete(stale); } catch (IOException) { }
 			queue = new WorkshopQueue(ipcDir);
 			Downloads.ModsFolder = Path.Combine(extDir, "game", "Mods");
@@ -361,7 +368,7 @@ namespace PortWorkshop
 		{
 			try
 			{
-				string[] files = Directory.GetFiles(ipcDir, "cmd*.json");
+				string[] files = Directory.GetFiles(privateIpc, "cmd*.json");
 				if (files.Length == 0) return;
 				Array.Sort(files, StringComparer.Ordinal);
 				foreach (string file in files)
@@ -386,19 +393,21 @@ namespace PortWorkshop
 						switch (cmd)
 						{
 							case "cloud_release":
+                                if (!Guid.TryParseExact(GetStr(root,"req"),"N",out var releaseId)) break;
 								rememberOnSuccess = false;
 								if (!CloudCommands.Busy)
 								{
 									CloudCommands.Release();
 									personalMode = false;
 									Personal.Stop();
+                                    releaseAck = releaseId.ToString("N");
 								}
 								break;
 							case "cloud_restore":
 							case "cloud_list":
 							case "cloud_download":
 							case "cloud_upload":
-								CloudCommands.Request(ipcDir, root, () => personalMode && !shutdownRequested);
+								CloudCommands.Request(privateIpc, Directory.GetParent(ipcDir).FullName, root, () => personalMode && !shutdownRequested);
 								break;
 							case "query_files":
 								Browse.Request(ipcDir, root);
@@ -666,6 +675,7 @@ namespace PortWorkshop
 					w.WriteStartObject();
 					w.WriteString("sessionState", st.ToString());
 					w.WriteBoolean("personal", personal);
+                    w.WriteString("releaseAck",releaseAck);
 					w.WriteBoolean("guestOnline", Session.Online);
 					w.WriteBoolean("cooldown", SteamAccess.Blocked(Session.PrivateDir));
 					w.WriteString("account", personal ? Personal.Account : Session.Account);

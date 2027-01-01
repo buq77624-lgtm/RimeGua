@@ -4,6 +4,36 @@ using SteamKit2;
 
 namespace PortWorkshop
 {
+    // Only Steam-issued HTTPS URLs on reviewed Valve DNS zones. Never accept arbitrary storage tenants.
+    internal static class CloudEndpoint
+    {
+        static readonly string[] Zones = {
+            "steamcontent.com", "steamserver.net", "steamusercontent.com",
+            "steampowered.com", "steamstatic.com"
+        };
+
+        internal static bool TryCreate(bool secure, string host, string path, out Uri uri)
+        {
+            uri = null;
+            if (!secure || string.IsNullOrEmpty(host) || string.IsNullOrEmpty(path) ||
+                path[0] != '/' || path.StartsWith("//",StringComparison.Ordinal) ||
+                path.IndexOfAny(new[] { '\\', '#', '\r', '\n', '\0' }) >= 0 ||
+                !Uri.TryCreate("https://" + host + path,UriKind.Absolute,out var target) ||
+                !target.IsDefaultPort || target.HostNameType != UriHostNameType.Dns ||
+                target.UserInfo.Length != 0 ||
+                !(host.Equals(target.Host,StringComparison.OrdinalIgnoreCase) ||
+                  host.Equals(target.Host + ":443",StringComparison.OrdinalIgnoreCase))) return false;
+            foreach (var zone in Zones)
+                if (target.Host.Equals(zone,StringComparison.OrdinalIgnoreCase) ||
+                    target.Host.EndsWith("." + zone,StringComparison.OrdinalIgnoreCase))
+                {
+                    uri = target;
+                    return true;
+                }
+            return false;
+        }
+    }
+
     internal static class SteamRetry
     {
         internal static int Delay(int attempt,int jitter) =>

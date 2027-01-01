@@ -47,14 +47,14 @@ namespace PortWorkshop
 class CloudCommandsTest
 {
     static readonly string root = Path.Combine(Path.GetTempPath(),"cloud-ipc-" + Guid.NewGuid().ToString("N"));
-    static readonly string ipc = Path.Combine(root,"workshop_ipc");
+    static readonly string ipc = Path.Combine(root,"private","steam","ipc");
     static void Check(bool ok) { if (!ok) throw new Exception("IPC assertion failed"); }
     static async Task<JsonElement> Run(string cmd = "cloud_list", string ticket = "", bool fresh = true, string run = "")
     {
         string req = Guid.NewGuid().ToString("N");
         string expires = (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + (fresh ? 12000 : -12000)).ToString();
         var arg = JsonSerializer.SerializeToElement(new { cmd, req, ticket, expires, run, index = 0 });
-        CloudCommands.Request(ipc,arg,() => true);
+        CloudCommands.Request(ipc,root,arg,() => true);
         string file = Path.Combine(ipc,"cloud_" + req + ".json");
         for (int i = 0; i < 300 && !File.Exists(file); i++) await Task.Delay(10);
         using var response = JsonDocument.Parse(File.ReadAllBytes(file));

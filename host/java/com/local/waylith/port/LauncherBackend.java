@@ -9784,6 +9784,7 @@ final class LauncherBackend
 
     static final class WorkshopStateSnapshot
     {
+        String releaseAck = "";
         boolean valid;
         String sessionState = "Off";
         String account = "";
@@ -9819,13 +9820,20 @@ final class LauncherBackend
         return d;
     }
 
+    // Command tickets, login state and cloud metadata never belong in external storage.
+    static File workshopPrivateDir(Context context) {
+        File dir = new File(context.getFilesDir(), "steam/ipc");
+        dir.mkdirs();
+        return dir;
+    }
+
     private static long wsCmdSeq = 0L;
 
     static synchronized boolean sendWorkshopCommand(Context c, JSONObject cmd)
     {
         try
         {
-            File dir = workshopIpcDir(c);
+            File dir = workshopPrivateDir(c);
             wsCmdSeq++;
             String base = String.format(Locale.US, "cmd_%013d_%04d.json", System.currentTimeMillis(), wsCmdSeq % 10000L);
             File tmp = new File(dir, base + ".tmp");
@@ -9842,7 +9850,7 @@ final class LauncherBackend
     static WorkshopStateSnapshot readWorkshopState(Context c)
     {
         WorkshopStateSnapshot snap = new WorkshopStateSnapshot();
-        File f = new File(workshopIpcDir(c), "state.json");
+        File f = new File(workshopPrivateDir(c), "state.json");
         if (!f.isFile()) return snap;
         try
         {
@@ -9850,6 +9858,7 @@ final class LauncherBackend
             if (raw.isEmpty()) return snap;
             JSONObject root = new JSONObject(raw);
             snap.valid = true;
+            snap.releaseAck = root.optString("releaseAck", "");
             snap.sessionState = root.optString("sessionState", "Off");
             snap.account = root.optString("account", "");
             snap.personal = root.optBoolean("personal", false);

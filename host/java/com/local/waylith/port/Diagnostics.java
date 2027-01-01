@@ -51,7 +51,6 @@ import java.util.zip.ZipOutputStream;
 final class Diagnostics
 {
     private static final String TAG = "port17";
-    private static final Pattern SECRETS = Pattern.compile("(sk-|key=|Key=|token=|Bearer )[A-Za-z0-9_\\-\\.]{6,}");
 
     private Diagnostics()
     {
@@ -746,7 +745,7 @@ final class Diagnostics
 
     private static void putText(ZipOutputStream zip, String name, String text) throws IOException
     {
-        putBytes(zip, name, SECRETS.matcher(text).replaceAll("$1***").getBytes(Charset.forName("UTF-8")));
+        putBytes(zip, name, LogPrivacy.mask(text).getBytes(Charset.forName("UTF-8")));
     }
 
     private static void putBytes(ZipOutputStream zip, String name, byte[] bytes) throws IOException
@@ -931,7 +930,7 @@ final class Diagnostics
         }
         String text = new String(line.toByteArray(), Charset.forName("UTF-8"));
         line.reset();
-        zip.write(SECRETS.matcher(text).replaceAll("$1***").getBytes(Charset.forName("UTF-8")));
+        zip.write(LogPrivacy.mask(text).getBytes(Charset.forName("UTF-8")));
     }
 
     // ---- the runtime's list of compiled methods, after a native crash ----

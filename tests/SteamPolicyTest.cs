@@ -15,6 +15,14 @@ internal static class SteamPolicyTest
     static void Check(bool value) { if (!value) throw new Exception("invalid Steam startup or retry policy"); }
     public static void Main()
     {
+        Check(CloudEndpoint.TryCreate(true,"us.STEAMCONTENT.com:443","/file?sig=abc",out var endpoint)
+            && endpoint.Query == "?sig=abc");
+        Check(!CloudEndpoint.TryCreate(false,"steamcontent.com","/file",out _));
+        foreach (var host in new[] { "steamcontent.com.example.org","notsteamcontent.com",
+            "127.0.0.1","localhost","user@steamcontent.com","steamcontent.com:8080","example.org" })
+            Check(!CloudEndpoint.TryCreate(true,host,"/file",out _));
+        foreach (var path in new[] { "//example.org", "/file#frag", "/file\r\n" })
+            Check(!CloudEndpoint.TryCreate(true,"cdn.steamcontent.com",path,out _));
         string dir=Directory.CreateDirectory("test-mode").FullName;
         string saved=Path.Combine(dir,"account.gcm");
         Check(!SteamMode.Restore(dir,false));

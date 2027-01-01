@@ -39,18 +39,29 @@ final class CloudLifecycle {
             try {
                 LauncherBackend.WorkshopStateSnapshot state = LauncherBackend.readWorkshopState(c);
                 if (LauncherBackend.isProcessRunningInApp(c,":workshop")) {
-                    if (state.cloudBusy && System.currentTimeMillis() - state.updatedAt < 8000) {
+                    if (state.cloudBusy) {
                         // The reply can arrive one host tick before state.json is updated.
                         Thread.sleep(450);
                         state = LauncherBackend.readWorkshopState(c);
                     }
-                    if (state.cloudBusy && System.currentTimeMillis() - state.updatedAt < 8000) {
+                    if (state.cloudBusy) {
                         blocked = true;
                         warning = "云存档任务仍在运行，请稍后再启动";
                     } else if (state.busy) {
                         // Never cancel a user's active mod download to free memory.
-                        LauncherBackend.sendWorkshopCommand(c,new JSONObject().put("cmd","cloud_release"));
-                        warning += "\n工坊正在下载模组，继续游戏会保留下载进程。";
+                        String id = UUID.randomUUID().toString().replace("-", "");
+                        if (!LauncherBackend.sendWorkshopCommand(c, new JSONObject()
+                                .put("cmd", "cloud_release").put("req", id)))
+                            throw new java.io.IOException("release request");
+                        long until = SystemClock.elapsedRealtime() + 4500;
+                        do {
+                            Thread.sleep(150);
+                            state = LauncherBackend.readWorkshopState(c);
+                            if (id.equals(state.releaseAck) && !state.personal && !state.cloudBusy) break;
+                        } while (SystemClock.elapsedRealtime() < until);
+                        blocked = !id.equals(state.releaseAck) || state.personal || state.cloudBusy;
+                        warning = blocked ? "工坊尚未确认断开个人会话，请稍后重试。"
+                                : "已断开 Steam 个人会话，模组下载将在后台继续。";
                     } else {
                         c.startService(new Intent(c,WorkshopService.class).setAction(WorkshopService.ACTION_STOP));
                         long until = SystemClock.elapsedRealtime()+4500;
@@ -62,7 +73,7 @@ final class CloudLifecycle {
                         }
                     }
                 }
-            } catch (Exception e) { warning += "\n无法确认 Steam 服务已退出。"; }
+            } catch (Exception e) { blocked = true; warning = "无法确认 Steam 服务状态，请稍后重试。"; }
             preparing.set(false);
             final String note = warning.trim();
             final boolean stop = blocked;
@@ -88,7 +99,7 @@ final class CloudLifecycle {
         if (LauncherBackend.isGameProcessRunning(activity) || LauncherTaskManager.hasExclusiveGameCoreTask())
             return new JSONObject().put("error", "请先退出游戏，等待游戏文件任务结束。");
         String id = UUID.randomUUID().toString().replace("-", "");
-        File file = new File(LauncherBackend.workshopIpcDir(activity), "cloud_" + id + ".json");
+        File file = new File(LauncherBackend.workshopPrivateDir(activity), "cloud_" + id + ".json");
         JSONObject request = new JSONObject().put("cmd", cmd).put("req", id)
                 .put("expires", Long.toString(System.currentTimeMillis() + 12000))
                 .put("ticket", ticket).put("index", index);
