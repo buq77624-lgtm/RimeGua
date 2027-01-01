@@ -33,6 +33,11 @@ public final class WorkshopConnectionTest {
             check(c.nodes.endsWith("\nCDN 分发：Node-B"));
             check(snap.connectedPingMs == ping);
         }
+        snap.personal = true;
+        snap.sessionState = "NeedCode";
+        check(new WorkshopConnection(true,snap,true,"auto").nodes.contains("phase"));
+        snap.sessionState = "Online";
+        check(!new WorkshopConnection(true,snap,true,"auto").nodes.contains("phase"));
         snap.connectedHost = "";
         check(new WorkshopConnection(true, snap, true, "ws").nodes.equals("状态：phase\nCDN 分发：Node-B"));
         check(WorkshopConnection.configuration(true, "ws", 140, 4, "").equals(

@@ -28,6 +28,8 @@ final class WorkshopConnection {
         String line;
         if (connected) {
             line = "CM 节点：" + snap.connectedHost + (ping > 0 ? " (" + ping + " ms)" : "");
+            if (snap.personal && !"Online".equals(snap.sessionState) && !snap.connectPhase.isEmpty())
+                line += "\n" + snap.connectPhase;
         } else if (valid && !snap.connectPhase.isEmpty()) {
             line = "状态：" + snap.connectPhase;
         } else {

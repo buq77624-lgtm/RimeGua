@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using SteamKit2;
+using System.Collections.Generic;
+using System.Threading.Tasks;
 
 namespace PortWorkshop
 {
@@ -31,6 +33,46 @@ namespace PortWorkshop
                     return true;
                 }
             return false;
+        }
+    }
+
+    // Only transport probes race. The caller connects a single SteamClient after selection.
+    internal static class CmSelection
+    {
+        internal static int Score(int ms, bool ws, bool cached, int failures, bool automatic)
+        {
+            int penalty = automatic && ws != (failures % 2 == 0) ? 90 : 0;
+            return ms + penalty - (cached && failures == 0 ? 55 : 0);
+        }
+
+        internal static async Task<int> Pick(IReadOnlyList<Task<int>> probes, Func<int,int,int> score)
+        {
+            var signals = new List<Task>();
+            for (int i = 0; i < probes.Count; i++) signals.Add(probes[i]);
+            int best = -1, cost = int.MaxValue;
+            // Give other reachable nodes a short opportunity; a dead DNS entry cannot hold up login.
+            Task window = null;
+            Task limit = Task.Delay(2500);
+            while (signals.Count > 0)
+            {
+                var deadline = window ?? limit;
+                signals.Add(deadline);
+                var next = await Task.WhenAny(signals).ConfigureAwait(false);
+                signals.RemoveAt(signals.Count - 1);
+                if (next == deadline || limit.IsCompleted) break;
+                signals.Remove(next);
+                if (next.Status != TaskStatus.RanToCompletion || ((Task<int>)next).Result == int.MaxValue) continue;
+                window ??= Task.Delay(180);
+                if (signals.Count == 0) break;
+            }
+            for (int i = 0; i < probes.Count; i++)
+            {
+                var p = probes[i];
+                if (!p.IsCompletedSuccessfully || p.Result == int.MaxValue) continue;
+                int value = score(i,p.Result);
+                if (value < cost) { best = i; cost = value; }
+            }
+            return best;
         }
     }
 

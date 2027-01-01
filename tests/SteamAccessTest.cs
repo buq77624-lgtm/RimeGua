@@ -183,9 +183,23 @@ namespace PortWorkshop
             }
             using (var a = new Attempt(type))
             {
-                var flow = a.Start(_ => Both(a), () => Task.FromException<AuthPollResult>(new IOException("offline")));
+                int polls = 0;
+                var flow = a.Start(_ => Both(a), () => ++polls == 1
+                    ? Task.FromException<AuthPollResult>(new IOException("temporary"))
+                    : Task.FromResult(ok));
+                Require(await flow == ok && polls == 2);
+                Console.WriteLine("OK temporary poll failure recovered on the same challenge");
+            }
+            using (var a = new Attempt(type))
+            {
+                int polls = 0;
+                var flow = a.Start(_ => Both(a), () => {
+                    polls++;
+                    return Task.FromException<AuthPollResult>(new IOException("offline"));
+                });
                 try { await flow; throw new Exception("expected network error"); }
                 catch (IOException) {}
+                Require(polls == 3);
                 Require(!a.Reply(a.id, "ABC23"));
             }
             using (var a = new Attempt(type))

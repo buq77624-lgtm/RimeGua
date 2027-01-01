@@ -535,11 +535,12 @@ namespace PortWorkshop
 			catch (Exception) { }
 		}
 
-		private static async Task<int> ProbeTcpRttAsync(string host, int port, int timeoutMs)
+		private static async Task<int> ProbeTcpRttAsync(string host, int port, int timeoutMs, CancellationToken stop = default)
 		{
 			if (string.IsNullOrWhiteSpace(host) || port <= 0) return int.MaxValue;
 			var sw = Stopwatch.StartNew();
-			using var cts = new CancellationTokenSource(timeoutMs);
+			using var cts = CancellationTokenSource.CreateLinkedTokenSource(stop);
+			cts.CancelAfter(timeoutMs);
 			using var tcp = new TcpClient();
 			try
 			{
@@ -563,6 +564,8 @@ namespace PortWorkshop
                 Interlocked.Increment(ref retryEpoch);
             }
             SteamClient targetClient = client;
+            ConnectedHost = "";
+            ConnectedPingMs = -1;
 			Task.Run(async () =>
 			{
 				try
@@ -600,7 +603,9 @@ namespace PortWorkshop
 						return;
 					}
 
-					// Direct path: race up to 12 WebSocket-443 (plus TCP fallback after failures) candidates in parallel
+					// Reserve three of twelve slots for raw TCP in auto/all. Explicit WS stays WS-only.
+                    bool dual = NetMode == "auto" || NetMode == "all";
+                    var cached = TryLoadBestCm();
 					var candidates = new List<(ServerRecord rec, string host, int port, bool isWs)>();
 					var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -615,16 +620,15 @@ namespace PortWorkshop
 							if (badCmEndpoints.Contains(hp)) return;
 						}
 						bool ws = (rec.ProtocolTypes & ProtocolTypes.WebSocket) != 0;
-                        if (ws && candidates.Count >= 9 && (wsConsecutiveFailures>=2 || NetMode=="all") && (DesiredProtocols() & ProtocolTypes.Tcp) != 0) return;
+                        if (ws && dual && candidates.Count >= 9) return;
 						if ("ws".Equals(NetMode, StringComparison.OrdinalIgnoreCase) && !ws) return;
-						if (wsConsecutiveFailures < 2 && !"all".Equals(NetMode, StringComparison.OrdinalIgnoreCase) && !ws) return;
 						if (seen.Add(hp + ":" + (ws ? "W" : "T")))
 						{
 							candidates.Add((rec, h, p, ws));
 						}
 					}
 
-					AddCandidate(TryLoadBestCm());
+					AddCandidate(cached);
 					try
 					{
 						foreach (ServerRecord r in targetClient.Servers.GetAllEndPoints())
@@ -639,7 +643,7 @@ namespace PortWorkshop
 						AddCandidate(ServerRecord.CreateWebSocketServer(seed.host + ":" + seed.port));
 					}
 
-					if (wsConsecutiveFailures >= 2 || "all".Equals(NetMode, StringComparison.OrdinalIgnoreCase))
+					if (dual)
 					{
 						try
 						{
@@ -662,28 +666,22 @@ namespace PortWorkshop
 					}
 
 					ConnectPhase = "正在并行测速 " + candidates.Count + " 个 Steam 节点…";
-					var probeTasks = candidates.Select(async c =>
-					{
-						int ms = await ProbeTcpRttAsync(c.host, c.port, 2400).ConfigureAwait(false);
-						return (c, ms);
-					}).ToList();
+					using var stop = new CancellationTokenSource();
+                    var probes = candidates.Select(c => ProbeTcpRttAsync(c.host,c.port,2400,stop.Token)).ToList();
+                    int failures = wsConsecutiveFailures;
+                    int pick = await CmSelection.Pick(probes, (i,ms) => CmSelection.Score(ms,
+                        candidates[i].isWs, ReferenceEquals(candidates[i].rec,cached), failures, NetMode=="auto"))
+                        .ConfigureAwait(false);
+                    stop.Cancel();
+                    if (!ReferenceEquals(client,targetClient) || connected || (!wanted && !checking)
+                        || myAttempt != Interlocked.Read(ref connectAttemptSeq)) return;
 
-					var results = await Task.WhenAll(probeTasks).ConfigureAwait(false);
-					if (targetClient == null || !ReferenceEquals(client, targetClient) || connected || (!wanted && !checking))
-					{
-						return;
-					}
-
-					var best = results.Where(x => x.ms < int.MaxValue)
-						.OrderBy(x => x.c.isWs == (wsConsecutiveFailures < 2 || wsConsecutiveFailures % 2 != 0) ? 0 : 1)
-						.ThenBy(x => x.ms)
-						.FirstOrDefault();
-
-					if (best.ms > 0 && best.ms < int.MaxValue && best.c.rec != null)
-					{
-						ConnectedHost = best.c.host + ":" + best.c.port;
+                    if (pick >= 0)
+                    {
+                        var best = (c: candidates[pick], ms: probes[pick].Result);
+                        ConnectedHost = best.c.host + ":" + best.c.port;
 						ConnectedPingMs = best.ms;
-						ConnectPhase = "已选最快节点 " + best.c.host + " (" + best.ms + "ms)，握手中…";
+						ConnectPhase = (best.c.isWs ? "WebSocket " : "TCP ") + best.c.host + " (" + best.ms + "ms)，握手中…";
 						Log("fast-connect picked " + ConnectedHost + " (" + best.ms + "ms)");
 						ArmConnectWatchdog(targetClient, myAttempt);
 						targetClient.Connect(best.c.rec);
@@ -885,8 +883,8 @@ namespace PortWorkshop
 		}
 
 		private static void OnDisconnected(SteamClient.DisconnectedCallback callback)
-		{
-			connected = false;
+        {
+            connected = false;
             Interlocked.Increment(ref authOpSeq);
 			bool asked = endAsked;
 			endAsked = false;

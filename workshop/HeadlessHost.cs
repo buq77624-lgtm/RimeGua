@@ -691,8 +691,9 @@ namespace PortWorkshop
 					w.WriteBoolean("shuttingDown", shutdownRequested);
 					w.WriteNumber("updatedAt", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
 					w.WriteString("connectPhase", (personal ? Personal.ConnectPhase : Session.ConnectPhase) ?? "");
-					w.WriteString("connectedHost", Session.ConnectedHost ?? "");
-					w.WriteNumber("connectedPingMs", Session.ConnectedPingMs);
+					bool established = st != SessionState.Connecting && st != SessionState.Off;
+                    w.WriteString("connectedHost", established ? (personal ? Personal.ConnectedHost : Session.ConnectedHost) ?? "" : "");
+					w.WriteNumber("connectedPingMs", established ? (personal ? Personal.ConnectedPingMs : Session.ConnectedPingMs) : -1);
 					w.WriteString("cdnHost", Session.ActiveCdnHost ?? "");
 					w.WriteString("netMode", Session.NetMode ?? "auto");
 					w.WriteNumber("cellId", Session.PreferredCellId);

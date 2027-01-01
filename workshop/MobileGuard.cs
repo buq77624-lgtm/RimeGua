@@ -79,13 +79,26 @@ namespace PortWorkshop
                 prompt((appOffered ? "app_" : "") + type + (wrong ? "_retry" : ""), id);
                 // SteamKit waits for this callback before it sends the code. Poll only here, so a
                 // submission can never race an in-flight poll or consume the same token twice.
+                int transientFailures = 0;
                 while (appOffered && !source.Task.IsCompleted)
                 {
                     var delay = Task.Delay(interval, cancellation);
                     if (await Task.WhenAny(source.Task, delay).ConfigureAwait(false) == source.Task) break;
                     cancellation.ThrowIfCancellationRequested();
                     if (source.Task.IsCompleted) break;
-                    var result = await poll().WaitAsync(cancellation).ConfigureAwait(false);
+                    AuthPollResult result;
+                    try
+                    {
+                        result = await poll().WaitAsync(cancellation).ConfigureAwait(false);
+                        transientFailures = 0;
+                    }
+                    catch (Exception ex) when ((ex is System.IO.IOException || ex is TimeoutException)
+                        && !cancellation.IsCancellationRequested && ++transientFailures <= 2)
+                    {
+                        // Keep the current challenge and respect Steam's polling cadence.
+                        // Do not restart credential auth or resubmit a code.
+                        continue;
+                    }
                     cancellation.ThrowIfCancellationRequested();
                     if (result != null)
                     {
@@ -225,7 +238,8 @@ namespace PortWorkshop
                     State = SessionState.SignedOut;
                     ConnectPhase = "";
                     Message = error is TimeoutException || error is OperationCanceledException
-                        ? "App 验证已超时，请重新登录。"
+                        ? "Steam 验证超时，请检查网络后重新登录。"
+                        : error is System.IO.IOException ? "验证连接已中断，请重连后再试。"
                         : error is AuthenticationException denied && denied.Result == EResult.InvalidPassword
                         ? "登录失败，请核对 Steam 账号和密码。"
                         : "Steam 未完成验证，请检查网络、改用另一种方式或稍后重试。";
