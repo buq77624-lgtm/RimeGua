@@ -193,6 +193,7 @@ public final class WorkshopService extends Service
     @Override public void onDestroy()
     {
         monitorStopped = true;
+        SteamGuardBridge.stop();
         super.onDestroy();
     }
 
@@ -264,6 +265,6 @@ public final class WorkshopService extends Service
     @Override
     public IBinder onBind(Intent intent)
     {
-        return new android.os.Binder();
+        return SteamGuardBridge.receiver(getApplicationContext());
     }
 }

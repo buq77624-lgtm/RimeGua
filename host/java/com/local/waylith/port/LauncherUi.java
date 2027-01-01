@@ -1775,6 +1775,12 @@ final class LauncherUi
         String secondaryLabel, final Runnable onSecondary,
         String closeLabel)
     {
+        return showAppleScrollDialog(c, title, bodyText, secondaryLabel, onSecondary, closeLabel, null);
+    }
+
+    static Dialog showAppleScrollDialog(Context c, String title, String bodyText,
+            String secondaryLabel, Runnable onSecondary, String closeLabel, Runnable checkUpdate)
+    {
         final Palette p = currentPalette(c);
         final Dialog dlg = new Dialog(c);
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -1813,6 +1819,10 @@ final class LauncherUi
             {
                 @Override public void onClick(View v) { dlg.dismiss(); onSecondary.run(); }
             }));
+            btns.addView(hGap(c, 10));
+        }
+        if (checkUpdate != null) {
+            btns.addView(tintedButton(c, p, "检查更新", v -> { dlg.dismiss(); checkUpdate.run(); }));
             btns.addView(hGap(c, 10));
         }
         btns.addView(primaryButton(c, p, closeLabel != null ? closeLabel : "关闭", new View.OnClickListener()

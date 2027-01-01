@@ -32,6 +32,15 @@ final class LauncherMotion {
 
     static void attach(View v) { v.setOnTouchListener(CONTACT); }
 
+    static void revealPane(View pane, int direction) {
+        if (direction == 0 || !ValueAnimator.areAnimatorsEnabled()) return;
+        int sign = pane.getResources().getConfiguration().getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
+                ? -direction : direction;
+        pane.setTranslationX(sign * LauncherUi.dp(pane.getContext(), 12));
+        pane.setAlpha(.72f);
+        pane.animate().translationX(0f).alpha(1f).setDuration(175).setInterpolator(SETTLE).start();
+    }
+
     static void enter(View sheet) {
         if (!ValueAnimator.areAnimatorsEnabled()) return;
         sheet.setAlpha(0f);

@@ -2,7 +2,7 @@
 
 **在安卓手机和平板上本地运行电脑版 RimWorld 1.7。**
 
-[下载 1.0.8](https://github.com/buq77624-lgtm/rimworld-android-port/releases/tag/v1.0.8) · [开始使用](#开始使用) · [开发指南](docs/CUSTOMIZING.md) · [English](#english)
+[下载最新版](https://github.com/buq77624-lgtm/RimeGua/releases/latest) · [开始使用](#开始使用) · [开发指南](docs/CUSTOMIZING.md) · [English](#english)
 
 ![RimeGua 启动器殖民地主题插画](host/assets/theme/colony_camp.png)
 
@@ -12,9 +12,15 @@
 
 安装包不带游戏和 DLC。你需要从自己的电脑上导入正版游戏文件。导入后可以离线玩，下载工坊模组和在线翻译时才需要联网。
 
+## Steam 登录与订阅
+
+公开模组可以先用游客连接。查看个人订阅时，在「创意工坊 → 账号」点「连接个人订阅 → App 验证」，用同一部手机打开 Steam，核对并批准本次登录。Steam 提供动态码时也可输入五位码。扫码登录仍可用。
+
+第三方登录存在账号风险。仅批准本人发起的请求。密码和验证码不写入文件，登录令牌通过 Android Keystore 加密保存。可以在「账号」中清除个人登录记录。
+
 ## 开始使用
 
-1. 准备支持 Vulkan 的 **ARM64** 安卓设备，系统为 **Android 8.0 或更新版本**。1.0.8 的适配目标为 **RimWorld 1.7.5041**。
+1. 准备支持 Vulkan 的 **ARM64** 安卓设备，系统为 **Android 8.0 或更新版本**。1.3 的适配目标为 **RimWorld 1.7.5041**。
 2. 下载签名 APK。同包名、同签名的旧版 RimeGua 可直接覆盖安装。重要存档可先在「存档」备份。
 3. 把电脑上的游戏目录打成标准 ZIP，复制到安卓设备。在启动器导入本体，确认识别出的版本和 DLC。
 4. 打开「模组」，先导入模组 ZIP，再导入对应排序文件。检查缺失前置和冲突，保存排序。带程序集的模组可提前执行离线预编译。
@@ -51,7 +57,7 @@
 
 ## 我的游戏和模组能用吗？
 
-1.0.8 主要适配游戏 1.7.5041。PC 模组可以直接按原目录导入，需要兼容处理的程序集由 ModPrep 准备。遇到红字，可以先看是不是少了前置。有些带原生扩展的模组，或者改到同一段游戏逻辑的模组，可能还要单独排查。模组「历史版本」只使用设备上已有的备份，回退前会保留当前版本。
+1.3 主要适配游戏 1.7.5041。PC 模组可以直接按原目录导入，需要兼容处理的程序集由 ModPrep 准备。遇到红字，可以先看是不是少了前置。有些带原生扩展的模组，或者改到同一段游戏逻辑的模组，可能还要单独排查。模组「历史版本」只使用设备上已有的备份，回退前会保留当前版本。
 
 ## 代码结构
 
@@ -95,8 +101,8 @@ AI credits acknowledge development assistance, not official endorsement or direc
 
 ## English
 
-RimeGua is an unofficial launcher and fork of [Port17](https://github.com/samilry/rimworld-android-port) for running the PC build of RimWorld locally on ARM64 Android devices with Vulkan. Release 1.0.8 targets RimWorld 1.7.5041. Import your own legally obtained PC game and DLC files.
+RimeGua is an unofficial launcher and fork of [Port17](https://github.com/samilry/rimworld-android-port) for running the PC build of RimWorld locally on ARM64 Android devices with Vulkan. Release 1.3 targets RimWorld 1.7.5041. Import your own legally obtained PC game and DLC files.
 
 The launcher supports game-version switching, saves, load-order editing, offline mod preparation, Steam Workshop downloads, translation tools, and file management. The optional TPS+ mod reduces repeated work queries and includes an in-game comparison tool.
 
-[Downloads](https://github.com/buq77624-lgtm/rimworld-android-port/releases/tag/v1.0.8) · [Build instructions](BUILDING.md#english) · [Port17 technical overview](docs/OVERVIEW.en.md) · [License](LICENSE)
+[Downloads](https://github.com/buq77624-lgtm/RimeGua/releases/latest) · [Build instructions](BUILDING.md#english) · [Port17 technical overview](docs/OVERVIEW.en.md) · [License](LICENSE)

@@ -418,6 +418,8 @@ public final class LauncherActivity extends Activity
     private String filesSubView = "browse"; // "browse" | "backups" | "tex" | "quick"
     private boolean filesWorkspaceBuilt = false;
     private String libraryPane = "saves";
+    private int libraryDirection;
+    private final SaveLibrary.Window saveWindow = new SaveLibrary.Window();
     private String compactFilesPane = "browse"; // "browse" | "storage"
     private LinearLayout filesViewportContainer;
     private LinearLayout filesCompactSwitchRow;
@@ -618,7 +620,7 @@ public final class LauncherActivity extends Activity
         }
         else
         {
-            maybeShowFirstLaunchGuide();
+            showLaunchNoticeOrGuide();
         }
         uiHandler.postDelayed(new Runnable()
         {
@@ -723,6 +725,11 @@ public final class LauncherActivity extends Activity
     @Override
     protected void onDestroy()
     {
+        if (guardDialog != null) { guardDialog.dismiss(); guardDialog = null; }
+        if (launchNotice != null) {
+            launchNotice.dismiss();
+            launchNotice = null;
+        }
         layoutDraft = null;
         if (countedAlive)
         {
@@ -811,7 +818,7 @@ public final class LauncherActivity extends Activity
                 if (!isFinishing() && !isDestroyed())
                 {
                     applySystemBarColors();
-                    maybeShowFirstLaunchGuide();
+                    showLaunchNoticeOrGuide();
                 }
             }
         });
@@ -1487,9 +1494,9 @@ public final class LauncherActivity extends Activity
         menu.add("模组源","导入列表、安装与更新","providers json git 下载 第三方 外部",this::openModSources);
         menu.add("排序与模组方案","导入导出排序、查重和预编译","RML XML 快照 重复 mod",()->openPage(TAB_MODS,"tools"));
         menu.add("离线预编译","处理已保存的启用列表","mod 加速",()->startOfflineModPrepTask("active",false));
-        menu.add("Steam 账号与连接","登录、代理和网络加速","扫码 节点",()->showWsPane("account"));
+        menu.add("Steam 账号与连接","App 验证、代理和网络加速","扫码 节点 动态码 手机令牌 Steam Guard",()->showWsPane("account"));
         menu.add("下载队列","查看下载、重试和续传","Steam 缓存",()->showWsPane("queue"));
-        menu.overlay("每日检查更新","设置 Steam 已安装模组的自动检查","工坊 自动 workshopUpdates",this::chooseDailyUpdates);
+        menu.overlay("每日检查模组更新","设置 Steam 已安装模组的自动检查","工坊 自动 workshopUpdates",this::chooseDailyUpdates);
         menu.add("工坊更新","检查已安装的 Steam 模组","版本",()->showWsPane("updates"));
         menu.group("性能与兼容性");
         menu.overlay("芯片与图形","骁龙、天玑与 Vulkan","高级功能 GPU 保护 护栏",()->showEngineSection(1));
@@ -1508,6 +1515,7 @@ public final class LauncherActivity extends Activity
         menu.add("任务中心","查看后台任务与进度","停止 取消",this::showTaskCenterDialog);
         menu.group("帮助与关于");
         menu.add("使用引导","重新查看启动器教程","新手",()->showInteractiveGuideDialog(0));
+        menu.overlay("检查启动器更新", "当前版本 " + appVersionName(), "升级 GitHub Release", this::checkLauncherUpdate);
         menu.overlay("关于与开源许可",appVersionName(),"版本 版权 GitHub",this::showOpenSourceDialog);
         menu.show();
     }
@@ -2168,6 +2176,38 @@ public final class LauncherActivity extends Activity
 
     private boolean guideShownThisSession = false;
 
+    private android.app.Dialog launchNotice;
+
+    private void showLaunchNoticeOrGuide() {
+        if (isFinishing() || isDestroyed()) return;
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        boolean seen = prefs.getBoolean(LaunchNotice.SEEN, false);
+        if (!LaunchNotice.shouldShow(seen, launchNotice != null)) {
+            if (seen && launchNotice == null) maybeShowFirstLaunchGuide();
+            return;
+        }
+
+        LinearLayout thanks = new LinearLayout(this);
+        thanks.setOrientation(LinearLayout.VERTICAL);
+        thanks.addView(LauncherUi.text(this, "特别鸣谢", 14f, pal.accent, true));
+        thanks.addView(LauncherUi.vGap(this, 5));
+        TextView names = LauncherUi.text(this, LaunchNotice.THANKS, 13.5f, pal.label, false);
+        names.setLineSpacing(LauncherUi.dp(this, 3), 1f);
+        thanks.addView(names);
+
+        launchNotice = LauncherUi.showAppleDialog(this, "免责声明", LaunchNotice.MESSAGE,
+                thanks, "知道了", false, this::dismissLaunchNotice, null, null);
+        launchNotice.setCanceledOnTouchOutside(false);
+        launchNotice.setOnCancelListener(dialog -> dismissLaunchNotice());
+    }
+
+    private void dismissLaunchNotice() {
+        if (launchNotice == null || isFinishing() || isDestroyed()) return;
+        launchNotice = null;
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(LaunchNotice.SEEN, true).apply();
+        maybeShowFirstLaunchGuide();
+    }
+
     private void maybeShowFirstLaunchGuide()
     {
         if (guideShownThisSession || isFinishing() || isDestroyed()) return;
@@ -2295,7 +2335,10 @@ public final class LauncherActivity extends Activity
     {
         boolean sameTab = activeTab == page.tab;
         if (page.tab != TAB_WORKSHOP && !history.containsTab(TAB_WORKSHOP)) wsDiscovery.clearModSearch();
-        if (page.tab == TAB_VER) libraryPane=page.pane;
+        if (page.tab == TAB_VER) {
+            libraryDirection = sameTab ? VersionLibraryView.direction(libraryPane, page.pane) : 0;
+            libraryPane = page.pane;
+        }
         else if (page.tab == TAB_WORKSHOP) compactWsPane = page.pane;
         else if (page.tab == TAB_MODS)
         {
@@ -2490,12 +2533,44 @@ public final class LauncherActivity extends Activity
         }
     }
 
+    private boolean checkingLauncherUpdate;
+
+    private void checkLauncherUpdate() {
+        if (checkingLauncherUpdate) { toast("正在检查启动器更新…"); return; }
+        checkingLauncherUpdate = true;
+        String local = appVersionName();
+        toast("正在检查启动器更新…");
+        new Thread(() -> {
+            LauncherRelease result;
+            try { result = LauncherRelease.latest(local); }
+            catch (Exception unavailable) { result = null; }
+            LauncherRelease release = result;
+            uiHandler.post(() -> {
+                checkingLauncherUpdate = false;
+                if (isFinishing() || isDestroyed() || handedOffToGame) return;
+                if (release != null && !release.newer) {
+                    toast("暂无更新 · 本机 " + local + " · 公开版 " + release.tag);
+                    return;
+                }
+                String title = release == null ? "暂时无法检查更新" : "发现新版 " + release.tag;
+                String body = release == null ? "请稍后再试，或前往 GitHub 查看正式版。"
+                        : "当前版本 " + local + "\n\n" + release.notes;
+                LauncherUi.showAppleDialog(this, title, body, null, "查看发布页", false, () -> {
+                    String url = LauncherRelease.PAGE + (release == null ? "" : "/tag/" + release.tag);
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
+                    catch (RuntimeException e) { toast("请检查默认浏览器"); }
+                }, "关闭", null);
+            });
+        }, "launcher-release").start();
+    }
+
     private void showOpenSourceDialog()
     {
         String header = "RimeGua 启动器 v" + appVersionName() + "（适配 RimWorld " + LauncherBackend.recommendedGame(this) + " · 非官方 Fork 分支）\n"
             + "本项目为上游开源项目 samilry/rimworld-android-port（MIT License）的 Fork 与二次定制版本：\n"
             + "https://github.com/samilry/rimworld-android-port\n"
-            + "免费开源，不含任何 RimWorld 游戏本体或素材，需导入玩家自购正版 RimWorld 1.7。\n\n"
+            + "请使用 RimWorld 1.7。\n\n"
+            + "【免责声明】\n" + LaunchNotice.MESSAGE + "\n\n【特别鸣谢】\n" + LaunchNotice.THANKS + "\n\n"
             + "【Ludeon Studios 声明】\n"
             + "Portions of the materials used to create this content/mod are trademarks and/or copyrighted works of Ludeon Studios Inc. All rights reserved by Ludeon. This content/mod is not official and is not endorsed by Ludeon.\n\n"
             + "【Fork 扩展与借鉴致谢的开源项目】\n"
@@ -2515,7 +2590,7 @@ public final class LauncherActivity extends Activity
             "查看许可原文", new Runnable()
             {
                 @Override public void run() { showLicenseFilesPicker(); }
-            }, "关闭");
+            }, "关闭", this::checkLauncherUpdate);
     }
 
     private void showLicenseFilesPicker()
@@ -4085,9 +4160,10 @@ public final class LauncherActivity extends Activity
 
     private void renderVersionSaveTab() {
         guideTargetVerHeader = null;
-        VersionLibraryView.render(this, pal, contentContainer, isCompactWidth(), libraryPane,
+        VersionLibraryView.render(this, pal, contentContainer, isCompactWidth(), libraryPane, libraryDirection,
                 value -> openPage(TAB_VER, value), this::buildVersionCard, this::buildSaveCard,
                 this::buildLauncherScanCard);
+        libraryDirection = 0;
     }
 
     private LinearLayout buildVersionCard() {
@@ -4112,23 +4188,20 @@ public final class LauncherActivity extends Activity
     }
 
     private void showCloudSaves() {
-        LauncherUi.showAppleDialog(this, "Steam 云存档",
-                "在 Steam 官方网页登录，下载环世界的 .rws 存档。返回后选择导入，同名存档会另存为副本。网页账号与工坊相互独立。",
-                null, "打开 Steam 网页", false, () -> {
-                    try {
-                        startActivity(new Intent(Intent.ACTION_VIEW,
-                                Uri.parse("https://store.steampowered.com/account/remotestorageapp/?appid=294100"))
-                                .addCategory(Intent.CATEGORY_BROWSABLE));
-                    } catch (RuntimeException failed) { toast("请检查默认浏览器"); }
-                }, "取消", null);
+        VersionLibraryView.confirmCloudPage(this, pal, () -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("https://store.steampowered.com/account/remotestorageapp/?appid=294100"))
+                        .addCategory(Intent.CATEGORY_BROWSABLE));
+            } catch (RuntimeException failed) { toast("请检查默认浏览器"); }
+        });
     }
 
     private LinearLayout buildSaveCard() {
         LinearLayout saveCol = LauncherUi.groupCard(this, pal);
         List<LauncherBackend.SaveFileInfo> saves = stats.saves;
-        saveCol.addView(cardHeader("02 // SAVES", VersionLibraryView.savesTitle(saves.size(), stats.saveBytes),
-                LauncherUi.primaryButton(this, pal, "导入存档", v -> pickSaveFiles())));
-        VersionLibraryView.addSaves(this, pal, saveCol, saves, stats.detailsLoaded,
+        saveCol.addView(cardHeader("02 // SAVES", stats.detailsLoaded ? VersionLibraryView.savesTitle(saves.size(), stats.saveBytes) : "游戏存档", null));
+        VersionLibraryView.addSaves(this, pal, saveCol, saves, stats.detailsLoaded, saveWindow,
                 sf -> backupSave(sf.file),
                 sf -> LauncherUi.showAppleDialog(this, "删除存档", "永久删除「" + sf.name + "」？", null,
                         "删除", true, () -> {
@@ -4137,7 +4210,7 @@ public final class LauncherActivity extends Activity
                 this::compareSaveOrder);
         LinearLayout library = new LinearLayout(this);
         library.setOrientation(LinearLayout.VERTICAL);
-        library.addView(VersionLibraryView.cloudEntry(this, pal, this::showCloudSaves));
+        library.addView(VersionLibraryView.importBar(this, pal, this::showCloudSaves, this::pickSaveFiles));
         library.addView(LauncherUi.vGap(this, 10));
         library.addView(saveCol);
         return library;
@@ -4407,7 +4480,7 @@ public final class LauncherActivity extends Activity
                 }
             });
         if (it == null) { showTaskCenterDialog(); return; }
-        toast("已转入后台导入存档，可在「任务中心」查看进度");
+        toast("正在导入 " + copy.size() + " 项，可在任务中心查看进度");
     }
 
     // =========================================================================
@@ -6476,6 +6549,15 @@ public final class LauncherActivity extends Activity
         if (anchor != null && anchor != target) anchor.clearFocus();
     }
 
+    private android.app.Dialog guardDialog;
+    private String guardDialogKey = "";
+
+    private void showGuardInput(String challenge, boolean email) {
+        if (isFinishing() || isDestroyed() || (guardDialog != null && guardDialog.isShowing())) return;
+        guardDialogKey = challenge;
+        guardDialog = SteamGuardSheet.show(this, pal, challenge, email);
+    }
+
     private void openSteamAuthenticatorApp()
     {
         try
@@ -6489,35 +6571,7 @@ public final class LauncherActivity extends Activity
             }
         }
         catch (Throwable ignored) {}
-        toast("未检测到官方 Steam 手机 App，请先安装或手动打开查看令牌码");
-    }
-
-    private void openQrUrlDirectly(String url)
-    {
-        if (url == null || !url.startsWith("https://"))
-        {
-            toast("扫码直链暂未就绪");
-            return;
-        }
-        try
-        {
-            Intent steamIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-            steamIntent.setPackage("com.valvesoftware.android.steam.community");
-            steamIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(steamIntent);
-            return;
-        }
-        catch (Throwable ignored) {}
-        try
-        {
-            Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-            webIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(webIntent);
-            return;
-        }
-        catch (Throwable ignored) {}
-        copyToClipboard(url);
-        toast("未找到可直接打开的应用，已复制扫码链接");
+        toast("未检测到官方 Steam 手机 App，请安装或手动打开 Steam 完成验证");
     }
 
     private void updateWorkshopTabInPlace()
@@ -6527,6 +6581,13 @@ public final class LauncherActivity extends Activity
         LauncherBackend.WorkshopStateSnapshot snap = wsSnapshot != null ? wsSnapshot : LauncherBackend.readWorkshopState(this);
         String st = (svcRunning && snap.valid) ? snap.sessionState : (svcRunning ? "Connecting" : "Off");
 
+        if (guardDialog != null && (!guardDialog.isShowing() || !svcRunning || !snap.personal
+                || snap.cooldown || !guardDialogKey.equals(snap.guardChallenge)
+                || !("SignedOut".equals(st) || "NeedCode".equals(st)))) {
+            guardDialog.dismiss();
+            guardDialog = null;
+        }
+
         // The account form must not be rebuilt during a download progress tick.
         String badgeTxt;
         int badgeBg, badgeFg;
@@ -6535,7 +6596,7 @@ public final class LauncherActivity extends Activity
         else if ("NeedCode".equals(st) || "WaitingApproval".equals(st)) { badgeTxt = "需验证"; badgeBg = pal.orangeTint; badgeFg = pal.orange; }
         else if ("Authenticating".equals(st)) { badgeTxt = "验证中"; badgeBg = pal.accentTint; badgeFg = pal.accent; }
         else if ("LoggingOn".equals(st)) { badgeTxt = "登录中"; badgeBg = pal.accentTint; badgeFg = pal.accent; }
-        else if ("SignedOut".equals(st)) { badgeTxt = snap.cooldown ? "冷却中" : snap.personal ? "待扫码" : "未连接"; badgeBg = pal.accentTint; badgeFg = pal.accent; }
+        else if ("SignedOut".equals(st)) { badgeTxt = snap.cooldown ? "冷却中" : snap.personal ? "待登录" : "未连接"; badgeBg = pal.accentTint; badgeFg = pal.accent; }
         else { badgeTxt = "连接中"; badgeBg = pal.accentTint; badgeFg = pal.accent; }
 
         if (wsAuthBadge != null)
@@ -6546,7 +6607,7 @@ public final class LauncherActivity extends Activity
         }
 
         String authFp = svcRunning + "|" + snap.personal + "|" + snap.cooldown + "|" + st + "|" + snap.account + "|" + snap.qrUrl + "|"
-            + snap.codePrompt + "|" + snap.connectPhase + "|" + snap.message;
+            + snap.codePrompt + "|" + snap.guardChallenge + "|" + snap.connectPhase + "|" + snap.message;
         boolean editingAuth = (getCurrentFocus() instanceof EditText) && isViewDescendantOf(getCurrentFocus(), wsAuthBodySlot);
         boolean stateChanged = !st.equals(lastWsAuthState);
         if ("account".equals(compactWsPane) && wsAuthBodySlot != null && !authFp.equals(lastWsAuthFingerprint) && (stateChanged || !editingAuth))
@@ -6605,7 +6666,7 @@ public final class LauncherActivity extends Activity
             if (ready && !snap.cooldown) {
                 actions.addView(LauncherUi.tintedButton(this, pal, "连接个人订阅", v ->
                     LauncherUi.showAppleDialog(this, "连接 Steam 个人账号",
-                        "使用第三方客户端登录存在账号风险。仅用于查询订阅，优先使用设备上的加密登录记录，否则需扫码。下载仍使用游客连接。",
+                        "第三方登录存在账号风险。仅用于查询订阅，下载仍走游客连接。优先使用加密登录记录，也可选择 App 验证或扫码。",
                         null, "继续", false, () -> sendWsSimpleCmd("personal_login"), "取消", null)));
             } else if (!snap.cooldown) {
                 actions.addView(LauncherUi.tintedButton(this, pal, "重新连接", v -> sendWsSimpleCmd("switch_node")));
@@ -6615,7 +6676,7 @@ public final class LauncherActivity extends Activity
             authBody.addView(scrollWrap(actions));
             authBody.addView(LauncherUi.vGap(this, 8));
             authBody.addView(LauncherUi.neutralButton(this, pal, "清除个人登录记录", v ->
-                LauncherUi.showAppleDialog(this, "清除登录记录", "下次连接订阅时需重新扫码。", null,
+                LauncherUi.showAppleDialog(this, "清除登录记录", "下次连接订阅时需重新登录，可用 App 验证或扫码。", null,
                         "清除", true, () -> sendWsSimpleCmd("sign_out"), "取消", null)));
         }
         else if ("Online".equals(st))
@@ -6654,6 +6715,31 @@ public final class LauncherActivity extends Activity
         {
             authBody.addView(LauncherUi.neutralButton(this, pal, "返回游客", v -> sendWsSimpleCmd("back_to_guest")));
         }
+        else if (snap.personal && ("NeedCode".equals(st) || "WaitingApproval".equals(st)))
+        {
+            SteamGuardPrompt prompt = new SteamGuardPrompt(st, snap.codePrompt, snap.guardChallenge);
+            authBody.addView(LauncherUi.text(this, prompt.hint, 13f, pal.label, true));
+            authBody.addView(LauncherUi.vGap(this, 12));
+            if (prompt.approval) {
+                authBody.addView(LauncherUi.primaryButton(this, pal, "打开 Steam 批准登录",
+                        v -> openSteamAuthenticatorApp()));
+                authBody.addView(LauncherUi.vGap(this, 8));
+            }
+            if (prompt.code) {
+                String label = prompt.email ? "输入邮件验证码" : "输入 5 位动态码";
+                View.OnClickListener input = v -> showGuardInput(snap.guardChallenge, prompt.email);
+                authBody.addView(prompt.approval ? LauncherUi.tintedButton(this, pal, label, input)
+                        : LauncherUi.primaryButton(this, pal, label, input));
+                authBody.addView(LauncherUi.vGap(this, 8));
+            }
+            LinearLayout actions = LauncherUi.row(this);
+            if (!prompt.approval && prompt.code && !prompt.email) {
+                actions.addView(LauncherUi.tintedButton(this, pal, "打开 Steam", v -> openSteamAuthenticatorApp()));
+                actions.addView(LauncherUi.hGap(this, 8));
+            }
+            actions.addView(LauncherUi.neutralButton(this, pal, "取消登录", v -> sendWsSimpleCmd("back_to_guest")));
+            authBody.addView(scrollWrap(actions));
+        }
         else if ("SignedOut".equals(st))
         {
             android.graphics.Bitmap qrBmp = (snap.qrSize > 0 && !snap.qrBits.isEmpty())
@@ -6680,33 +6766,20 @@ public final class LauncherActivity extends Activity
                 TextView qrCap = LauncherUi.text(this, "另一台手机打开 Steam App → 令牌 → 扫码登录", 11.5f, pal.label, true);
                 qrCap.setPadding(0, LauncherUi.dp(this, 8), 0, 0);
                 qrBox.addView(qrCap);
-                if (!snap.qrUrl.isEmpty())
-                {
-                    final String qrChallenge = snap.qrUrl;
-                    LinearLayout qAct = LauncherUi.row(this);
-                    qAct.setGravity(Gravity.CENTER_HORIZONTAL);
-                    qAct.addView(LauncherUi.tintedButton(this, pal, "本机直链打开", new View.OnClickListener()
-                    {
-                        @Override public void onClick(View v) { openQrUrlDirectly(qrChallenge); }
-                    }));
-                    qAct.addView(LauncherUi.hGap(this, 6));
-                    qAct.addView(LauncherUi.neutralButton(this, pal, "复制扫码链接", new View.OnClickListener()
-                    {
-                        @Override public void onClick(View v) { copyToClipboard(qrChallenge); toast("已复制扫码直链"); }
-                    }));
-                    qrBox.addView(LauncherUi.vGap(this, 6));
-                    qrBox.addView(scrollWrap(qAct));
-                }
+                authBody.addView(qrBox);
             }
-            else
-            {
-                qrBox.addView(LauncherUi.text(this, "正在向 Steam 请求登录二维码…", 12.5f, pal.secondary, true));
+            else {
+                authBody.addView(LauncherUi.text(this, "一台手机也能登录", 16f, pal.label, true));
+                authBody.addView(LauncherUi.vGap(this, 5));
+                authBody.addView(LauncherUi.text(this, "同一部手机即可登录。输入账号密码后，按 Steam 提示批准登录或输入验证码。",
+                        12.5f, pal.secondary, false));
             }
-            authBody.addView(qrBox);
+            authBody.addView(LauncherUi.vGap(this, 12));
+            authBody.addView(LauncherUi.primaryButton(this, pal, "App 验证", v -> showGuardInput("", false)));
             authBody.addView(LauncherUi.vGap(this, 10));
 
             LinearLayout options = LauncherUi.row(this);
-            options.addView(LauncherUi.tintedButton(this, pal, "刷新二维码", v -> sendWsSimpleCmd("restart_auth")));
+            options.addView(LauncherUi.tintedButton(this, pal, qrBmp == null ? "扫码登录" : "刷新二维码", v -> sendWsSimpleCmd("restart_auth")));
             options.addView(LauncherUi.hGap(this, 8));
             options.addView(LauncherUi.neutralButton(this, pal, "返回游客", v -> sendWsSimpleCmd("back_to_guest")));
             authBody.addView(scrollWrap(options));

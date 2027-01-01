@@ -70,8 +70,10 @@ namespace PortWorkshop
 				int n = stream.ReadByte()*256+stream.ReadByte();
 				if (n<1 || n>16384) return "";
 				byte[] answer = new byte[n];
-				stream.ReadExactly(answer,0,n);
-				return Encoding.UTF8.GetString(answer);
+				try {
+					stream.ReadExactly(answer,0,n);
+					return Encoding.UTF8.GetString(answer);
+				} finally { Array.Clear(answer, 0, answer.Length); }
 			}
 			catch (Exception) { return ""; }
 		}

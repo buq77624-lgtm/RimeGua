@@ -182,7 +182,7 @@ final class WorkshopPresentation {
         StringBuilder sb = new StringBuilder();
         sb.append(running).append('|').append(s.sessionState).append('|').append(s.account)
           .append('|').append(s.personal).append('|').append(s.guestOnline).append('|').append(s.cooldown)
-          .append('|').append(s.message).append('|').append(s.codePrompt)
+          .append('|').append(s.message).append('|').append(s.codePrompt).append('|').append(s.guardChallenge)
           .append('|').append(s.qrUrl).append('|').append(s.busy).append('|').append(s.status)
           .append('|').append(s.connectPhase).append('|').append(s.connectedHost)
           .append('|').append(s.connectedPingMs).append('|').append(s.cdnHost)

@@ -106,9 +106,17 @@ final class SteamVault implements AutoCloseable {
                 else if (op == 3) {
                     Files.deleteIfExists(legacy.toPath());
                     Files.deleteIfExists(encrypted.toPath());
+                } else if (op == 4 && n == 32) {
+                    reply = SteamGuardBridge.consume(new String(data, java.nio.charset.StandardCharsets.US_ASCII));
+                    if (reply == null) continue;
                 } else continue;
-                out.writeShort(reply.length);
-                out.write(reply);
+                try {
+                    out.writeShort(reply.length);
+                    out.write(reply);
+                } finally {
+                    Arrays.fill(reply, (byte)0);
+                    Arrays.fill(data, (byte)0);
+                }
             } catch (Exception unavailable) { /* fail closed */ }
         }
     }

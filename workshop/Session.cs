@@ -37,7 +37,7 @@ namespace PortWorkshop
 	internal sealed class GuestIdentity {}
 	internal sealed class AccountIdentity {}
 	// Closed types keep separate Steam clients, callback pumps and content tokens.
-	internal static class Connection<TIdentity>
+	internal static partial class Connection<TIdentity>
 	{
 		private static readonly bool Guest = typeof(TIdentity) == typeof(GuestIdentity);
 #else
@@ -401,10 +401,12 @@ namespace PortWorkshop
 			wanted = true;
 			Connect();
 			// Connected by the update check, which found no sign-in to use and asks for none: the window offers one.
+#if !HEADLESS_WORKSHOP
 			if (connected && State == SessionState.SignedOut && authCancel == null)
 			{
 				StartQr();
 			}
+#endif
 		}
 
 		private static void EnsureClientLocked()
@@ -806,14 +808,16 @@ namespace PortWorkshop
 			{
 				State = SessionState.SignedOut;
 #if HEADLESS_WORKSHOP
-				ConnectPhase = "已连上 Steam，等待扫码";
+				ConnectPhase = "请选择 App 验证或扫码登录";
 #else
 				ConnectPhase = "已连上 Steam，等待扫码或账密登录";
 #endif
+#if !HEADLESS_WORKSHOP
 				if (wanted)
 				{
 					StartQr();
 				}
+#endif
 			}
 		}
 
@@ -932,7 +936,9 @@ namespace PortWorkshop
 			Account = "";
 			State = SessionState.SignedOut;
 			Message = Texts.Say("Steam 没有接受登录（" + callback.Result + "），请重新登录。", "Steam did not accept the sign-in (" + callback.Result + "); please sign in again.");
+#if !HEADLESS_WORKSHOP
 			StartQr();
+#endif
 		}
 
 		/// <summary>The server of this connection goes to the back of the list (SteamKit2 keeps the marking to itself).</summary>
@@ -974,6 +980,9 @@ namespace PortWorkshop
 			if (SteamAccess.Blocked(PrivateDir)) { BlockLogin(); return; }
 #endif
 			Account = account;
+#if HEADLESS_WORKSHOP
+			ConnectPhase = "正在完成个人账号登录…";
+#endif
 			State = SessionState.LoggingOn;
 			user.LogOn(new SteamUser.LogOnDetails
 			{
@@ -1012,6 +1021,10 @@ namespace PortWorkshop
 #endif
 		private static void CancelAuth()
 		{
+			#if HEADLESS_WORKSHOP
+			CancelPhone();
+			QrUrl = "";
+#endif
 			authCancel?.Cancel();
 			authCancel = null;
 #if !HEADLESS_WORKSHOP
@@ -1065,7 +1078,7 @@ namespace PortWorkshop
 					QrUrl = session.ChallengeURL;
 					Log("QR code ready");
 #if HEADLESS_WORKSHOP
-					session.ChallengeURLChanged = () => { if (mySeq == Interlocked.Read(ref authOpSeq)) QrUrl = session.ChallengeURL; };
+					session.ChallengeURLChanged = () => { if (!cancel.IsCancellationRequested && mySeq == Interlocked.Read(ref authOpSeq)) QrUrl = session.ChallengeURL; };
 #else
 					session.ChallengeURLChanged = () => QrUrl = session.ChallengeURL;
 #endif
@@ -1089,7 +1102,7 @@ namespace PortWorkshop
 					QrUrl = "";
 					if (State == SessionState.SignedOut && Interlocked.Read(ref authOpSeq) == mySeq)
 					{
-						Message = Texts.Say("二维码登录出错：", "The QR sign-in failed: ") + e.Message;
+						Message = Texts.Say("二维码登录失败，请重试。", "QR sign-in failed. Please retry.");
 					}
 				}
 			});
@@ -1239,7 +1252,7 @@ namespace PortWorkshop
 		public static void Restart()
 		{
 #if HEADLESS_WORKSHOP
-			if (Guest || SteamAccess.Blocked(PrivateDir) || Online) return;
+			if (Guest || !wanted || SteamAccess.Blocked(PrivateDir) || State != SessionState.SignedOut) return;
 			if (!connected) { Start(); return; }
 			wanted = true;
 #endif

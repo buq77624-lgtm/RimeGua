@@ -75,9 +75,9 @@ final class GuideContent {
             new Page(workshop,
                 "06 // WORKSHOP & BOOST",
                 "创意工坊与连接加速",
-                "在「账号」登录 Steam 后，可从「发现」搜索模组，或在「下载」粘贴合集链接。",
+                "游客可搜索和下载公开模组。查看个人订阅时，在「账号」选择「连接个人订阅」，再点「App 验证」。",
                 "⑥ 独立工坊服务",
-                new String[] { "扫码登录", "合集依赖", "网络加速" },
+                new String[] { "App 验证", "扫码登录", "网络加速" },
                 false
             ),
             new Page(ai,

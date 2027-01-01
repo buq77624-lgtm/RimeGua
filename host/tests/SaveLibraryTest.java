@@ -21,6 +21,19 @@ public final class SaveLibraryTest {
             require(expected.equals(actual) && calls[0] + calls[1] + calls[2] == 1, "hidden pane built");
         }
 
+        require(VersionLibraryView.direction("saves", "versions") == 1, "forward");
+        require(VersionLibraryView.direction("launchers", "saves") == -1, "back");
+        require(VersionLibraryView.direction("versions", "versions") == 0, "refresh");
+        require(VersionLibraryView.direction(null, "unknown") == 0, "default");
+        SaveLibrary.Window window = new SaveLibrary.Window();
+        require(window.visible(0) == 0 && window.next(0) == 0, "empty");
+        require(window.visible(20) == 20 && window.next(20) == 0, "exact batch");
+        require(window.visible(43) == 20 && window.next(43) == 20, "first batch");
+        require(window.expand(43) == 40 && window.next(43) == 3, "second batch");
+        require(window.expand(43) == 43 && window.next(43) == 0, "partial batch");
+        require(window.visible(4) == 4 && window.visible(43) == 43, "refresh");
+        require(!SaveLibrary.isSave("") && SaveLibrary.isSave("城.RwS"), "suffix");
+
         File dir = Files.createTempDirectory("save-index-").toFile();
         try {
             require(SaveLibrary.list(new File(dir, "absent")).isEmpty(), "missing directory");

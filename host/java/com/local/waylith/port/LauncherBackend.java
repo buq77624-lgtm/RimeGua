@@ -9866,6 +9866,7 @@ final class LauncherBackend
         boolean personal, guestOnline, cooldown;
         String message = "";
         String codePrompt = "";
+        String guardChallenge = "";
         String qrUrl = "";
         int qrSize;
         String qrBits = "";
@@ -9932,6 +9933,7 @@ final class LauncherBackend
             snap.cooldown = root.optBoolean("cooldown", false);
             snap.message = root.optString("message", "");
             snap.codePrompt = root.optString("codePrompt", "");
+            snap.guardChallenge = root.optString("guardChallenge", "");
             snap.qrUrl = root.optString("qrUrl", "");
             snap.qrSize = root.optInt("qrSize", 0);
             snap.qrBits = root.optString("qrBits", "");

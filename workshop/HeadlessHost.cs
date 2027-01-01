@@ -371,6 +371,11 @@ namespace PortWorkshop
 									Personal.Start();
 								}
 								break;
+							case "guard_input":
+								if (personalMode && !SteamAccess.Blocked(Session.PrivateDir)
+									&& SteamAccess.FreshRequest(GetStr(root, "expires"), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
+									Personal.ReceivePhone(GetStr(root, "ticket"));
+								break;
 							case "restart_auth":
 								if (SteamAccess.Blocked(Session.PrivateDir)) break;
 								if (personalMode) Personal.Restart();
@@ -608,7 +613,8 @@ namespace PortWorkshop
 					w.WriteBoolean("cooldown", SteamAccess.Blocked(Session.PrivateDir));
 					w.WriteString("account", personal ? Personal.Account : Session.Account);
 					w.WriteString("message", SteamAccess.Blocked(Session.PrivateDir) ? "Steam 登录限流，冷却最长 30 分钟" : personal ? Personal.Message : accountNotice != "" ? accountNotice : Session.Message);
-					w.WriteString("codePrompt", Session.CodePrompt ?? "");
+					w.WriteString("codePrompt", personal ? Personal.CodePrompt : "");
+					w.WriteString("guardChallenge", personal ? Personal.PhoneChallenge : "");
 					w.WriteString("qrUrl", qrUrl);
 					w.WriteNumber("qrSize", cachedQrSize);
 					w.WriteString("qrBits", cachedQrBits);

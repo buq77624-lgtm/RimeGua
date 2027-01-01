@@ -25,15 +25,25 @@ final class VersionLibraryView {
         return saves.get();
     }
 
+    private static int position(String pane) {
+        return "launchers".equals(pane) ? 2 : "versions".equals(pane) ? 1 : 0;
+    }
+
+    static int direction(String from, String to) {
+        return Integer.compare(position(to), position(from));
+    }
+
     static void render(Context c, LauncherUi.Palette p, LinearLayout container, boolean compact,
-                       String pane, Consumer<String> select, Supplier<View> versions,
+                       String pane, int direction, Consumer<String> select, Supplier<View> versions,
                        Supplier<View> saves, Supplier<View> launchers) {
         if (compact) {
             container.addView(LauncherUi.segmentedControl(c, p,
                     new String[]{"游戏存档", "游戏版本", "启动器"},
                     new String[]{"saves", "versions", "launchers"}, pane, true, select::accept));
             container.addView(LauncherUi.vGap(c, 9));
-            container.addView(compactPane(pane, versions, saves, launchers));
+            View visible = compactPane(pane, versions, saves, launchers);
+            container.addView(visible);
+            LauncherMotion.revealPane(visible, direction);
             return;
         }
         container.addView(LauncherLayout.columns(c, false, versions.get(), 0.96f,
@@ -87,24 +97,60 @@ final class VersionLibraryView {
                 + " · 核对并读档 ›";
     }
 
-    static View cloudEntry(Context c, LauncherUi.Palette p, Runnable open) {
+    static View importBar(Context c, LauncherUi.Palette p, Runnable cloud, Runnable local) {
+        LinearLayout actions = LauncherUi.row(c);
+        TextView web = LauncherUi.tintedButton(c, p, "Steam 云存档", v -> cloud.run());
+        web.setCompoundDrawablesRelative(new PanelIcon(PanelIcon.CLOUD, p.accent,
+                LauncherUi.dp(c, 18)), null, null, null);
+        web.setCompoundDrawablePadding(LauncherUi.dp(c, 6));
+        web.setContentDescription("Steam 云存档，查看官方下载步骤");
+        TextView pick = LauncherUi.primaryButton(c, p, "导入存档", v -> local.run());
+        for (TextView button : new TextView[]{web, pick}) {
+            button.setSingleLine(false);
+            button.setGravity(android.view.Gravity.CENTER);
+            button.setMinHeight(LauncherUi.dp(c, 48));
+            button.setPaddingRelative(LauncherUi.dp(c, 8), LauncherUi.dp(c, 8),
+                    LauncherUi.dp(c, 8), LauncherUi.dp(c, 8));
+        }
+        actions.addView(web, new LinearLayout.LayoutParams(0, -2, 1.25f));
+        actions.addView(LauncherUi.hGap(c, 10));
+        actions.addView(pick, new LinearLayout.LayoutParams(0, -2, 1f));
+        return actions;
+    }
+
+    static void confirmCloudPage(Context c, LauncherUi.Palette p, Runnable open) {
+        LinearLayout steps = new LinearLayout(c);
+        steps.setOrientation(LinearLayout.VERTICAL);
+        addStep(c, p, steps, "1", "从 Steam 下载", "在官方网页登录，选择要恢复的 .rws 存档。");
+        steps.addView(LauncherUi.vGap(c, 16));
+        addStep(c, p, steps, "2", "返回这里，点「导入存档」", "在下载目录选择文件。同名存档会另存为副本。");
+        steps.addView(LauncherUi.vGap(c, 14));
+        steps.addView(LauncherUi.text(c, "网页登录与工坊独立，不会自动上传或同步。", 12f, p.secondary, false));
+        LauncherUi.showAppleDialog(c, "Steam 云存档", null, steps, "打开 Steam 网页", false,
+                open, "取消", null);
+    }
+
+    private static void addStep(Context c, LauncherUi.Palette p, LinearLayout parent,
+                                String number, String title, String detail) {
         LinearLayout row = LauncherUi.row(c);
-        int h = LauncherUi.dp(c, 14), v = LauncherUi.dp(c, 12);
-        row.setPadding(h, v, h, v);
-        row.setBackground(LauncherUi.tapBg(c, p.accentTint, p.rowPressed, 0, p.ba ? 10 : 16));
-        TextView label = LauncherUi.text(c, "Steam 云存档", 14.5f, p.label, true);
-        label.setCompoundDrawables(new PanelIcon(PanelIcon.CLOUD, p.accent, LauncherUi.dp(c, 24)), null, null, null);
-        label.setCompoundDrawablePadding(LauncherUi.dp(c, 10));
-        row.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        row.addView(LauncherUi.text(c, "官方网页  ›", 13, p.dark ? p.accent : p.label, true));
-        row.setOnClickListener(view -> open.run());
-        row.setFocusable(true);
-        LauncherUi.attachPressMotion(row);
-        return row;
+        row.setGravity(android.view.Gravity.TOP);
+        TextView index = LauncherUi.text(c, number, 14f, p.label, true);
+        index.setGravity(android.view.Gravity.CENTER);
+        index.setBackground(LauncherUi.roundRect(c, p.accentTint, 0, 18f));
+        int size = LauncherUi.dp(c, 32);
+        row.addView(index, new LinearLayout.LayoutParams(size, size));
+        row.addView(LauncherUi.hGap(c, 12));
+        LinearLayout text = new LinearLayout(c);
+        text.setOrientation(LinearLayout.VERTICAL);
+        text.addView(LauncherUi.text(c, title, 15f, p.label, true));
+        text.addView(LauncherUi.vGap(c, 4));
+        text.addView(LauncherUi.text(c, detail, 13f, p.secondary, false));
+        row.addView(text, new LinearLayout.LayoutParams(0, -2, 1f));
+        parent.addView(row);
     }
 
     static void addSaves(Context c, LauncherUi.Palette p, LinearLayout card, List<SaveFileInfo> saves,
-                         boolean loaded, Consumer<SaveFileInfo> backup, Consumer<SaveFileInfo> requestDelete,
+                         boolean loaded, SaveLibrary.Window window, Consumer<SaveFileInfo> backup, Consumer<SaveFileInfo> requestDelete,
                          Consumer<SaveFileInfo> compare) {
         card.addView(LauncherUi.fullDivider(c, p));
         if (!loaded) {
@@ -116,7 +162,34 @@ final class VersionLibraryView {
             return;
         }
         SimpleDateFormat date = new SimpleDateFormat("MM/dd HH:mm", Locale.US);
-        for (int i = 0; i < saves.size(); i++) {
+        int visible = window.visible(saves.size());
+        appendRows(c, p, card, saves, date, 0, visible, backup, requestDelete, compare);
+        if (visible == saves.size()) return;
+
+        TextView more = LauncherUi.tintedButton(c, p, moreLabel(window, saves.size()), null);
+        more.setMinHeight(LauncherUi.dp(c, 48));
+        more.setOnClickListener(v -> {
+            int start = window.visible(saves.size());
+            int end = window.expand(saves.size());
+            card.removeView(more);
+            appendRows(c, p, card, saves, date, start, end, backup, requestDelete, compare);
+            if (end < saves.size()) {
+                more.setText(moreLabel(window, saves.size()));
+                card.addView(more);
+            }
+        });
+        card.addView(more, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private static String moreLabel(SaveLibrary.Window window, int total) {
+        return "再显示 " + window.next(total) + " 份  ·  还有 " + (total - window.visible(total)) + " 份";
+    }
+
+    private static void appendRows(Context c, LauncherUi.Palette p, LinearLayout card, List<SaveFileInfo> saves,
+                                   SimpleDateFormat date, int start, int end, Consumer<SaveFileInfo> backup,
+                                   Consumer<SaveFileInfo> requestDelete, Consumer<SaveFileInfo> compare) {
+        for (int i = start; i < end; i++) {
             SaveFileInfo save = saves.get(i);
             if (i > 0) card.addView(LauncherUi.insetDivider(c, p));
             LinearLayout actions = LauncherUi.row(c);
@@ -125,6 +198,8 @@ final class VersionLibraryView {
             actions.addView(LauncherUi.destructiveButton(c, p, "删除", v -> requestDelete.accept(save)));
             View row = LauncherUi.settingRow(c, p, save.name, saveSummary(save, date), actions);
             row.setOnClickListener(v -> compare.accept(save));
+            row.setFocusable(true);
+            LauncherUi.attachPressMotion(row);
             card.addView(row);
         }
     }

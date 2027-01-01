@@ -10,8 +10,27 @@ import java.util.Locale;
 final class SaveLibrary {
     private SaveLibrary() {}
 
+    // Keep the expanded range across a stats refresh, without retaining Views or files.
+    static final class Window {
+        private static final int BATCH = 20;
+        private int limit = BATCH;
+
+        int visible(int total) {
+            return Math.min(total, limit);
+        }
+
+        int next(int total) {
+            return Math.min(BATCH, total - visible(total));
+        }
+
+        int expand(int total) {
+            limit += next(total);
+            return visible(total);
+        }
+    }
+
     static boolean isSave(String name) {
-        return name.toLowerCase(Locale.US).endsWith(".rws");
+        return name.regionMatches(true, name.length() - 4, ".rws", 0, 4);
     }
 
     static String baseName(String name) {

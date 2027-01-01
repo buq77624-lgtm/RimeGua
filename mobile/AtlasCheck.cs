@@ -70,6 +70,7 @@ namespace PortMobile
 							// (AtlasCheck already supports ASTC 4x4 readback & re-upload repair).
 							bool oldMali = System.Text.RegularExpressions.Regex.IsMatch(gpu, @"Mali[-_\s]*G(51|52|57|68|71|72|76|77|78)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 							on = oldAdreno || oldMali;
+							verifyBoot = m.Success && m.Groups[1].Value == "830" && RimWorld.VersionControl.CurrentBuild == 5041;
 						}
 						catch (Exception)
 						{
@@ -82,8 +83,12 @@ namespace PortMobile
 		}
 
 		private static bool? verify;
+		// For 5041 on Adreno 830, check at startup only. No readbacks on subsequent save loads.
+		private static bool verifyBoot;
+		[ThreadStatic] private static byte[] astcScratch;
 		private static readonly object diagLock = new object();
 		private static int lastCheckedPages, lastSkippedPages, lastRepairedLevels, lastMissingCount;
+		private static int rejectedPages, reuploadedPages;
 		private static int badMatHits, maskMismatchHits;
 		private static readonly List<string> badMatSamples = new List<string>();
 		private static readonly HashSet<string> badMatSeen = new HashSet<string>();
@@ -92,7 +97,7 @@ namespace PortMobile
 
 		internal static bool HasTextureIssues
 		{
-			get { lock (diagLock) return badMatHits > 0 || maskMismatchHits > 0; }
+			get { lock (diagLock) return badMatHits > 0 || maskMismatchHits > 0 || lastMissingCount > 0 || rejectedPages > 0; }
 		}
 
 		internal static string AuditSummary()
@@ -102,11 +107,12 @@ namespace PortMobile
 			string atlasCpu = Settings.Get("atlasCpuEncode", "auto");
 			string texBuild = Settings.Get("gpuTextureBuild", "auto");
 			return "check=" + checkOn
-				+ ", verify=" + verifyCfg + "(" + (verify ?? false) + ")"
+				+ ", verify=" + verifyCfg + "(" + (verifyBoot ? "boot" : (verify ?? false).ToString()) + ")"
 				+ ", atlasCpu=" + atlasCpu
 				+ ", texBuild=" + texBuild
 				+ "; checked=" + lastCheckedPages
 				+ ", cachedWhole=" + lastSkippedPages
+				+ ", reuploaded=" + reuploadedPages + ", unverified=" + rejectedPages
 				+ ", repaired=" + lastRepairedLevels
 				+ ", missingTiles=" + lastMissingCount;
 		}
@@ -115,11 +121,13 @@ namespace PortMobile
 		{
 			lock (diagLock)
 			{
-				if (badMatHits == 0 && maskMismatchHits == 0)
+				if (!HasTextureIssues)
 				{
 					return "正常 (BadMat=0, 遮罩尺寸错位=0)";
 				}
 				var parts = new List<string>();
+				if (lastMissingCount > 0) parts.Add("图集缺图=" + lastMissingCount);
+				if (rejectedPages > 0) parts.Add("图集检查未完成=" + rejectedPages);
 				if (badMatHits > 0)
 				{
 					parts.Add("BadMat=" + badMatHits + " [" + string.Join("; ", badMatSamples) + "]");
@@ -239,59 +247,73 @@ namespace PortMobile
 					BreakForTest(atlases, test);
 				}
 				var stopwatch = Stopwatch.StartNew();
+				bool comparePages = Verify || (verifyBoot && why == "start");
+				bool afterLoad = why == "after the game loaded";
+				int rejected = 0;
 				int pages = 0, skipped = 0, repaired = 0, compared = 0, reuploaded = 0;
 				var added = new List<string>();
 				foreach (StaticTextureAtlas atlas in atlases)
 				{
-					foreach (bool mask in new[] { false, true })
+					for (int channel = 0; channel < 2; ++channel)
 					{
+						bool mask = channel == 1;
 						UnityEngine.Texture2D page = mask ? atlas.MaskTexture : atlas.ColorTexture;
 						if (page?.CoreTexture?.GpuResource == null)
 						{
 							continue;
 						}
-						string key = atlas.CacheKey(mask);
-						string id = key == null ? null : Hash(key + " " + page.CoreTexture.GpuResource.Format + " " + page.CoreTexture.GpuResource.MipCount);
-						if (Verify && key != null)
+						try
 						{
-							int put = Compare(page, key);
-							if (put >= 0)
+							string key = atlas.CacheKey(mask);
+							string id = key == null ? null : Hash(key + " " + page.CoreTexture.GpuResource.Format + " " + page.CoreTexture.GpuResource.MipCount);
+							byte[][] inspected = null;
+							if (comparePages && key != null)
 							{
-								compared++;
-								reuploaded += put;
+								Comparison result = Compare(page, key, out inspected);
+								if (result == Comparison.Rejected) { rejected++; continue; }
+								if (result != Comparison.Unavailable)
+								{
+									compared++;
+									if (result == Comparison.Replaced) reuploaded++;
+								}
+							}
+							if ((atlas.AdoptedFromCache || afterLoad) && id != null && checkedKeys.Contains(id))
+							{
+								skipped++;
+								continue;
+							}
+							pages++;
+							bool whole = Check(page, key, atlas, mask, ref repaired, inspected);
+							if (!whole) rejected++;
+							else if (id != null && checkedKeys.Add(id))
+							{
+								added.Add(id);
 							}
 						}
-						if (id != null && checkedKeys.Contains(id))
+						catch (Exception e) when (e is not OutOfMemoryException)
 						{
-							skipped++;
-							continue;
-						}
-						pages++;
-						bool whole = Check(page, key, atlas, mask, ref repaired);
-						if (whole && id != null)
-						{
-							added.Add(id);
+							readback = null;
+							if (++rejected <= 4) Console.WriteLine("[mobile] atlas check: skipped " + page.name + ": " + e.Message);
 						}
 					}
-				}
-				readback = null;
-				if (added.Count > 0 && list != null)
-				{
-					File.AppendAllLines(list, added);
 				}
 				lastCheckedPages = pages;
 				lastSkippedPages = skipped;
 				lastRepairedLevels += repaired;
-				if (pages > 0 || compared > 0)
+				reuploadedPages += reuploaded;
+				rejectedPages += rejected;
+				if (added.Count > 0 && list != null) File.AppendAllLines(list, added);
+				if (pages > 0 || compared > 0 || rejected > 0)
 				{
-					Console.WriteLine("[mobile] atlas check (" + why + "): " + pages + " pages checked (" + skipped + " known whole), " + repaired + " levels made again"
-						+ (Verify ? ", " + compared + " compared with their cache files, " + reuploaded + " of them put up again" : "") + ", " + stopwatch.ElapsedMilliseconds + " ms");
+					Console.WriteLine("[mobile] atlas check (" + why + "): " + pages + " pages checked (" + skipped + " known whole), " + repaired + " levels made again, " + rejected + " unverified"
+						+ (comparePages ? ", " + compared + " compared with their cache files, " + reuploaded + " of them put up again" : "") + ", " + stopwatch.ElapsedMilliseconds + " ms");
 				}
 			}
 			catch (Exception e)
 			{
 				Console.WriteLine("[mobile] atlas check failed: " + e);
 			}
+			finally { readback = null; }
 		}
 
 		/// <summary>
@@ -310,7 +332,9 @@ namespace PortMobile
 					continue;
 				}
 				int width = page.width, height = page.height, mipCount = gpu.MipCount;
+				if (!AtlasSafety.CanRead(width, height, mipCount, true)) continue;
 				byte[][] levels = GpuTextureService.ReadbackTexture2DLevels(gpu, width, height, mipCount, 1);
+				if (!AtlasSafety.Complete(levels, width, height, mipCount, true)) continue;
 				var uploads = new TextureLevelUpload[mipCount];
 				for (int i = 0; i < mipCount; i++)
 				{
@@ -356,34 +380,32 @@ namespace PortMobile
 			}
 		}
 
-		/// <summary>
-		/// A BC7 page against its file in the engine's cache: -1 when there is no file to compare with, 1 when the GPU's copy
-		/// differed and the page was put up again from the file, 0 when they were the same.
-		/// </summary>
-		private static int Compare(UnityEngine.Texture2D page, string key)
+		private enum Comparison { Unavailable, Match, Replaced, Rejected }
+
+		private static Comparison Compare(UnityEngine.Texture2D page, string key, out byte[][] inspected)
 		{
+			inspected = null;
 			Waylith.Rendering.Texture2D core = page.CoreTexture;
 			GpuTextureAllocation gpu = core.GpuResource;
 			if (gpu.Format != VkFormat.Bc7UNormBlock && gpu.Format != VkFormat.Bc7SRGBBlock)
 			{
-				return -1;
+				return Comparison.Unavailable;
 			}
 			int width = page.width, height = page.height, mipCount = gpu.MipCount;
+			if (!AtlasSafety.CanRead(width, height, mipCount, true)) return Comparison.Unavailable;
 			if (!GpuTextureService.TryLoadKeyedTextureCache(key, out LoadedTextureData file) || file.Format != LoadedTextureFormat.Bc7 || file.Levels == null
-				|| file.Width != width || file.Height != height || file.MipCount != mipCount || file.Levels.Length < mipCount)
+				|| file.Width != width || file.Height != height || file.MipCount != mipCount || !AtlasSafety.Complete(file.Levels, width, height, mipCount, true))
 			{
-				return -1;
+				return Comparison.Unavailable;
 			}
 			byte[][] levels = GpuTextureService.ReadbackTexture2DLevels(gpu, width, height, mipCount, 1, readback);
-			if (levels == null)
-			{
-				return -1;
-			}
+			if (!AtlasSafety.Complete(levels, width, height, mipCount, true)) return Comparison.Rejected;
 			readback = levels;
 			string differ = Differences(levels, file.Levels, width, height, mipCount);
 			if (differ == null)
 			{
-				return 0;
+				inspected = levels;
+				return Comparison.Match;
 			}
 			var uploads = new TextureLevelUpload[mipCount];
 			for (int i = 0; i < mipCount; i++)
@@ -394,17 +416,36 @@ namespace PortMobile
 			if (image == null)
 			{
 				Console.WriteLine("[mobile] atlas check: " + page.name + " differed from its cache file (" + differ + "); could not be put up again");
-				return 0;
+				return Comparison.Rejected;
 			}
-			PortHooks.EngineTypes.AdoptEncodedImage(core, image, LoadedTextureFormat.Bc7, mipCount, key);
-			byte[][] now = GpuTextureService.ReadbackTexture2DLevels(image, width, height, mipCount, 1, readback);
-			if (now != null)
+			if (!TryReplace(core, gpu, image, file.Levels, width, height, mipCount, key))
 			{
-				readback = now;
+				Console.WriteLine("[mobile] atlas check: " + page.name + " replacement did not match the cache; original retained");
+				return Comparison.Rejected;
 			}
-			Console.WriteLine("[mobile] atlas check: " + page.name + " (" + width + "x" + height + ") differed from its cache file (" + differ + "); put up again from the file, the GPU has now: "
-				+ (now == null ? "(no readback)" : Differences(now, file.Levels, width, height, mipCount) ?? "the same as the file"));
-			return 1;
+			inspected = readback;
+			Console.WriteLine("[mobile] atlas check: " + page.name + " differed from the cache (" + differ + "); verified replacement uploaded");
+			return Comparison.Replaced;
+		}
+
+		// AdoptEncodedImage disposes the old allocation. Check the new one before that irreversible step.
+		private static bool TryReplace(Waylith.Rendering.Texture2D core, GpuTextureAllocation original, GpuTextureAllocation image, byte[][] expected,
+			int width, int height, int mipCount, string key)
+		{
+			try
+			{
+				if (image == null || image.Format != original.Format || image.MipCount != mipCount || !AtlasSafety.CanRead(width, height, mipCount, true))
+					return false;
+				byte[][] actual = GpuTextureService.ReadbackTexture2DLevels(image, width, height, mipCount, 1, readback);
+				if (!AtlasSafety.Matches(actual, expected, width, height, mipCount) || !ReferenceEquals(core.GpuResource, original)) return false;
+				readback = actual;
+				PortHooks.EngineTypes.AdoptEncodedImage(core, image, LoadedTextureFormat.Bc7, mipCount, key);
+				return true;
+			}
+			finally
+			{
+				if (image != null && !ReferenceEquals(core.GpuResource, image)) image.Dispose();
+			}
 		}
 
 		private static int BlockBytes(int width, int height, int level)
@@ -452,7 +493,7 @@ namespace PortMobile
 		private enum Kind { Bc7, Astc, Rgba }
 
 		/// <summary>Whether the page is whole (after any repair).</summary>
-		private static bool Check(UnityEngine.Texture2D page, string key, StaticTextureAtlas atlas, bool mask, ref int repaired)
+		private static bool Check(UnityEngine.Texture2D page, string key, StaticTextureAtlas atlas, bool mask, ref int repaired, byte[][] inspected)
 		{
 			bool fromCache = atlas.AdoptedFromCache;
 			Waylith.Rendering.Texture2D core = page.CoreTexture;
@@ -477,12 +518,13 @@ namespace PortMobile
 			}
 			bool srgb = gpu.Format == VkFormat.Bc7SRGBBlock || gpu.Format == VkFormat.Astc4X4SRGBBlock || gpu.Format == VkFormat.R8G8B8A8SRGB;
 			int width = page.width, height = page.height, mipCount = gpu.MipCount;
+			if (!AtlasSafety.CanRead(width, height, mipCount, kind != Kind.Rgba)) return false;
 			if (mipCount < 2 || (width >> (mipCount - 1)) < 4 || (height >> (mipCount - 1)) < 4)
 			{
 				return true;
 			}
-			byte[][] levels = GpuTextureService.ReadbackTexture2DLevels(gpu, width, height, mipCount, kind == Kind.Rgba ? 4 : 1, readback);
-			if (levels == null)
+			byte[][] levels = inspected ?? GpuTextureService.ReadbackTexture2DLevels(gpu, width, height, mipCount, kind == Kind.Rgba ? 4 : 1, readback);
+			if (!AtlasSafety.Complete(levels, width, height, mipCount, kind != Kind.Rgba))
 			{
 				return false;
 			}
@@ -491,7 +533,7 @@ namespace PortMobile
 			{
 				return false;
 			}
-			bool changed = false;
+			int remadeCount = 0;
 			byte[][] fixedLevels = null;
 			for (int level = 1; level < mipCount; level++)
 			{
@@ -507,7 +549,7 @@ namespace PortMobile
 				var rgba = new byte[w * h * 4];
 				PortHooks.EngineTypes.Downsample(above, aboveW, aboveH, rgba, w, h, parallel: true);
 				byte[] remade = kind == Kind.Bc7 ? PortHooks.EngineTypes.EncodeBc7Levels(new[] { rgba }, w, h, 1, parallel: true)[0] : kind == Kind.Astc ? PortHooks.Astc.EncodeAtlasLevel(rgba, w, h, srgb) : rgba;
-				if (remade == null)
+				if (remade == null || remade.Length != (kind == Kind.Rgba ? w * h * 4 : w * h))
 				{
 					Console.WriteLine("[mobile] atlas check: " + page.name + " level " + level + " could not be encoded again");
 					return false;
@@ -516,30 +558,28 @@ namespace PortMobile
 				fixedLevels = fixedLevels ?? Array.ConvertAll(levels, l => l);
 				fixedLevels[level] = remade;
 				levels = fixedLevels;
-				changed = true;
-				repaired++;
+				remadeCount++;
 				Console.WriteLine("[mobile] atlas check: " + page.name + " (" + width + "x" + height + ", " + gpu.Format + ", " + (fromCache ? "from the engine's cache" : "made in this run") + "): level " + level + " had lost " + (lost * 100 / covered)
 					+ "% of what level " + (level - 1) + " covers; made again from it in " + stopwatch.ElapsedMilliseconds + " ms");
 			}
-			if (!changed)
+			if (remadeCount == 0) return true;
+			if (kind == Kind.Rgba)
 			{
+				// A rebuilt level owns its exact-sized array. Do not copy the whole page or touch healthy levels.
+				for (int i = 1; i < mipCount; i++)
+				{
+					if (ReferenceEquals(levels[i], readback[i])) continue;
+					GpuTextureService.UploadRgba32(gpu, Math.Max(1, width >> i), Math.Max(1, height >> i), i, levels[i]);
+					repaired++;
+				}
 				return true;
 			}
 			// Copies: the readback arrays are used again for the next page, and the cache is written while that goes on.
 			var exact = new byte[mipCount][];
 			for (int i = 0; i < mipCount; i++)
 			{
-				int length = kind == Kind.Rgba ? Math.Max(1, width >> i) * Math.Max(1, height >> i) * 4 : ((Math.Max(1, width >> i) + 3) / 4) * ((Math.Max(1, height >> i) + 3) / 4) * 16;
-				exact[i] = levels[i].AsSpan(0, length).ToArray();
-			}
-			if (kind == Kind.Rgba)
-			{
-				// UploadRgba32 takes the level's own size (the extent of its copy).
-				for (int i = 1; i < mipCount; i++)
-				{
-					GpuTextureService.UploadRgba32(gpu, Math.Max(1, width >> i), Math.Max(1, height >> i), i, exact[i]);
-				}
-				return true;
+				int length = BlockBytes(width, height, i);
+				exact[i] = ReferenceEquals(levels[i], readback[i]) ? levels[i].AsSpan(0, length).ToArray() : levels[i];
 			}
 			var uploads = new TextureLevelUpload[mipCount];
 			for (int i = 0; i < mipCount; i++)
@@ -551,16 +591,12 @@ namespace PortMobile
 			{
 				return false;
 			}
-			PortHooks.EngineTypes.AdoptEncodedImage(core, image, LoadedTextureFormat.Bc7, mipCount, key);
-			// Read back again: what the GPU has now (one more readback, only for a page that was made again).
-			byte[][] now = GpuTextureService.ReadbackTexture2DLevels(image, width, height, mipCount, 1);
-			var result = new System.Text.StringBuilder();
-			for (int level = 1; now != null && level < mipCount; level++)
+			if (!TryReplace(core, gpu, image, exact, width, height, mipCount, key))
 			{
-				int lost = Lost(now, level, width, height, kind, srgb, out int covered);
-				result.Append(" level " + level + " " + (covered == 0 ? "-" : (lost * 100 / covered) + "% lost"));
+				Console.WriteLine("[mobile] atlas check: " + page.name + " repair upload failed verification; original and cache retained");
+				return false;
 			}
-			Console.WriteLine("[mobile] atlas check: " + page.name + " as the GPU has it now:" + (now == null ? " (no readback)" : result.ToString()));
+			repaired += remadeCount;
 			if (key != null)
 			{
 				if (kind == Kind.Bc7)
@@ -703,9 +739,11 @@ namespace PortMobile
 					return false;
 				}
 				bool srgb = gpu.Format == VkFormat.Bc7SRGBBlock || gpu.Format == VkFormat.Astc4X4SRGBBlock || gpu.Format == VkFormat.R8G8B8A8SRGB;
-				int width = texture.width, height = texture.height, mipCount = Math.Max(1, gpu.MipCount);
-				byte[][] levels = GpuTextureService.ReadbackTexture2DLevels(gpu, width, height, mipCount, kind == Kind.Rgba ? 4 : 1);
-				if (levels == null)
+				int width = texture.width, height = texture.height;
+				// This probe samples level zero only. The smaller compressed levels may not fit a linear readback.
+				if (gpu.MipCount < 1 || !AtlasSafety.CanRead(width, height, 1, kind != Kind.Rgba)) return false;
+				byte[][] levels = GpuTextureService.ReadbackTexture2DLevels(gpu, width, height, 1, kind == Kind.Rgba ? 4 : 1);
+				if (!AtlasSafety.Complete(levels, width, height, 1, kind != Kind.Rgba))
 				{
 					return false;
 				}
@@ -793,8 +831,10 @@ namespace PortMobile
 			}
 			else
 			{
-				byte[] block = new ReadOnlySpan<byte>(data, offset, 16).ToArray();
-				port_astc_decode(block, (UIntPtr)16, 4, 4, srgb ? 1 : 0, texels);
+				byte[] block = astcScratch ??= new byte[16];
+				Buffer.BlockCopy(data, offset, block, 0, 16);
+				if (port_astc_decode(block, (UIntPtr)16, 4, 4, srgb ? 1 : 0, texels) != 0)
+					throw new InvalidDataException("ASTC block decode failed");
 			}
 		}
 
@@ -809,7 +849,8 @@ namespace PortMobile
 			int blocksX = (w + 3) / 4, blocksY = (h + 3) / 4;
 			if (kind == Kind.Astc)
 			{
-				port_astc_decode(data, (UIntPtr)(blocksX * blocksY * 16), w, h, srgb ? 1 : 0, rgba);
+				if (port_astc_decode(data, (UIntPtr)(blocksX * blocksY * 16), w, h, srgb ? 1 : 0, rgba) != 0)
+					throw new InvalidDataException("ASTC mip decode failed");
 				return rgba;
 			}
 			Parallel.For(0, blocksY, by =>
