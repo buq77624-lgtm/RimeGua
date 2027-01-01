@@ -103,7 +103,7 @@ final class VersionLibraryView {
         web.setCompoundDrawablesRelative(new PanelIcon(PanelIcon.CLOUD, p.accent,
                 LauncherUi.dp(c, 18)), null, null, null);
         web.setCompoundDrawablePadding(LauncherUi.dp(c, 6));
-        web.setContentDescription("Steam 云存档，查看官方下载步骤");
+        web.setContentDescription("Steam 云存档，对比存档、上传或下载");
         TextView pick = LauncherUi.primaryButton(c, p, "导入存档", v -> local.run());
         for (TextView button : new TextView[]{web, pick}) {
             button.setSingleLine(false);

@@ -167,7 +167,7 @@ internal sealed class InMemoryResolver : DefaultAssemblyResolver
 
 /// <summary>
 /// Prepares the assemblies of a mod for the phone's runtime. PC mods are built for Mono and for Ludeon's runtime fork,
-/// which is lenient where the stock runtime is not; every assembly below the mod's folder (a .dll or RimUnity's
+/// which is lenient where the stock runtime is not; each selected assembly (a .dll or RimUnity's
 /// .rimunity: IsAssemblyFile) gets, in place,
 ///   - the PE machine type ARM64 when it says AMD64 (pure IL, but the runtime refuses the mark on arm64);
 ///   - [assembly: IgnoresAccessChecksTo("...")] for every assembly it references plus the game's own: mods are built
@@ -220,45 +220,10 @@ internal static class ModPrep
 		public int Files, Changed, Embedded, Checksums;
 		/// <summary>The assemblies that could not be rewritten: path below the mod's folder, and why.</summary>
 		public readonly List<KeyValuePair<string, string>> Problems = new List<KeyValuePair<string, string>>();
-		/// <summary>The mod's version folders ("1.6", "v1.6"), as they are named.</summary>
-		public readonly List<string> VersionFolders = new List<string>();
-
-		/// <summary>
-		/// The problems in assemblies the game may load: not those in the folder of another game version (a mod keeps
-		/// its builds for 1.0 ... 1.6 side by side; the game takes the highest one not above its own version, and an old
-		/// build that refers to something long gone from the game cannot be rewritten, which does not matter).
-		/// LoadFolders.xml is not read: a folder that is not named like a version always counts.
-		/// </summary>
-		public List<string> ProblemsThatMatter(Version game)
-		{
-			Version best = null;
-			foreach (string folder in VersionFolders)
-			{
-				Version v = VersionOf(folder);
-				if (v != null && v <= game && (best == null || v > best))
-				{
-					best = v;
-				}
-			}
-			var list = new List<string>();
-			foreach (KeyValuePair<string, string> problem in Problems)
-			{
-				string[] parts = problem.Key.Split('/', '\\');
-				// The game loads assemblies only from an Assemblies folder: a mod's build output (Phinix ships Source/bin/Debug
-				// with copies of the engine's DLLs, two of which cannot be read here) is never loaded, and was reported as a
-				// mod that may fail (the user, 2026-10-26: "Phinix这个mod没法编译").
-				if (!parts.Take(parts.Length - 1).Any(p => p.Equals("Assemblies", StringComparison.OrdinalIgnoreCase)))
-				{
-					continue;
-				}
-				Version v = VersionOf(parts[0]);
-				if (v == null || v == best)
-				{
-					list.Add(problem.Key + ": " + problem.Value);
-				}
-			}
-			return list;
-		}
+		// Only selected files enter preparation. Do not reinterpret a nested or explicitly
+        // mapped path using just its first component after the fact.
+        public List<string> ProblemsThatMatter(Version game) =>
+            Problems.Select(p => p.Key + ": " + p.Value).ToList();
 
 		public override string ToString()
 		{
@@ -290,10 +255,151 @@ internal static class ModPrep
 		return resolver;
 	}
 
-	private static IEnumerable<string> AssembliesBelow(string root)
-	{
-		return Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Where(IsAssemblyFile);
-	}
+    private static readonly StringComparer CI = StringComparer.OrdinalIgnoreCase;
+    private static string Child(string folder, string name, bool directory = true)
+    {
+        if (string.IsNullOrEmpty(folder) || name.Length == 0 || name == "." || name == ".." ||
+            name.IndexOfAny(new[] { '/', '\\', ':', '\0' }) >= 0) return null;
+        string path = Path.Combine(folder,name);
+        if (!(directory ? Directory.Exists(path) : File.Exists(path)))
+            path = (directory ? Directory.EnumerateDirectories(folder) : Directory.EnumerateFiles(folder))
+                .FirstOrDefault(f => CI.Equals(Path.GetFileName(f),name));
+        return path != null && (File.GetAttributes(path) & FileAttributes.ReparsePoint)==0 ? path : null;
+    }
+
+    private static XDocument ReadXml(string file)
+    {
+        using var stream = File.OpenRead(file);
+        using var reader = XmlReader.Create(stream,new XmlReaderSettings {
+            DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=2097152
+        });
+        return XDocument.Load(reader);
+    }
+
+    private static string GameDir(string root)
+    {
+        for (var d=new DirectoryInfo(root);d!=null;d=d.Parent)
+            if (CI.Equals(d.Name,"game") && (File.Exists(Path.Combine(d.FullName,"Version.txt")) ||
+                Directory.Exists(Path.Combine(d.FullName,"Mods")))) return d.FullName;
+        return null;
+    }
+
+    public static Version TargetVersion(string root)
+    {
+        string game=GameDir(root);
+        if (game!=null && File.Exists(Path.Combine(game,"Version.txt")) &&
+            Version.TryParse(File.ReadAllText(Path.Combine(game,"Version.txt")).Trim().Split(' ')[0],out var version))
+            return new Version(version.Major,version.Minor);
+        return new Version(1,7);
+    }
+
+    private static string Package(string id) {
+        id=id.Trim();
+        return id.EndsWith("_steam",StringComparison.OrdinalIgnoreCase) ? id.Substring(0,id.Length-6) : id;
+    }
+
+    private static HashSet<string> ActiveIds(string root)
+    {
+        var set=new HashSet<string>(CI);
+        string game=GameDir(root);
+        if (game==null) return set;
+        string path=Path.Combine(Directory.GetParent(game).FullName,"home","unity3d","Ludeon Studios",
+            "RimWorld by Ludeon Studios","Config","ModsConfig.xml");
+        if (File.Exists(path)) {
+            try {
+                var active=ReadXml(path).Root?.Element("activeMods");
+                if (active!=null) foreach(var item in active.Elements("li")) set.Add(Package(item.Value));
+            } catch (XmlException) { }
+        }
+        return set;
+    }
+
+    private static bool Enabled(XElement li, Lazy<HashSet<string>> active)
+    {
+        string[] Ids(string key) => ((string)li.Attribute(key) ?? "").Split(',')
+            .Select(Package).Where(x => x.Length!=0).ToArray();
+        var any=Ids("IfModActive");
+        return (any.Length==0 || any.Any(id=>active.Value.Contains(id))) &&
+            Ids("IfModActiveAll").All(id=>active.Value.Contains(id)) &&
+            !Ids("IfModNotActive").Any(id=>active.Value.Contains(id));
+    }
+
+    private static IEnumerable<string> LoadRoots(string root,Version game)
+    {
+        string xml=Child(root,"LoadFolders.xml",false);
+        if (xml!=null) {
+            XDocument doc=null;
+            try { doc=ReadXml(xml); } catch (XmlException) { /* Game falls back to conventional roots. */ }
+            if (doc?.Root!=null) {
+                var choices=doc.Root.Elements().Where(x=>x.HasElements).ToList();
+                var selected=choices.Where(x=>VersionOf(x.Name.LocalName) is Version v && v<=game)
+                    .OrderByDescending(x=>VersionOf(x.Name.LocalName)).FirstOrDefault()
+                    ?? choices.FirstOrDefault(x=>CI.Equals(x.Name.LocalName,"default"));
+                if (selected!=null) {
+                    var active=new Lazy<HashSet<string>>(()=>ActiveIds(root));
+                    // Last entry has priority for a duplicate relative file name.
+                    foreach(var li in selected.Elements().Reverse()) {
+                        if (!Enabled(li,active)) continue;
+                        string name=li.Value.Trim().Replace('\\','/');
+                        if (name=="/" || name==".") { yield return root; continue; }
+                        if (name.Length==0 || name.StartsWith("/")) continue;
+                        string dir=root;
+                        foreach(string part in name.TrimEnd('/').Split('/')) {
+                            dir=Child(dir,part);
+                            if (dir==null) break;
+                        }
+                        if (dir!=null) yield return dir;
+                    }
+                    yield break;
+                }
+            }
+        }
+        string version=Directory.EnumerateDirectories(root)
+            .Where(d=>VersionOf(Path.GetFileName(d)) is Version v && v<=game &&
+                (File.GetAttributes(d)&FileAttributes.ReparsePoint)==0)
+            .OrderByDescending(d=>VersionOf(Path.GetFileName(d)))
+            .ThenBy(d=>Path.GetFileName(d).StartsWith("v",StringComparison.OrdinalIgnoreCase))
+            .FirstOrDefault();
+        if (version!=null) yield return version;
+        string common=Child(root,"Common");
+        if (common!=null) yield return common;
+        yield return root;
+    }
+
+    // Walk only a selected Assemblies subtree. A version embedded in a compatibility
+    // directory must match the selected branch. Explicit load roots always take priority.
+    private static IEnumerable<string> InAssemblies(string dir, Version branch)
+    {
+        foreach (var f in new DirectoryInfo(dir).EnumerateFileSystemInfos()) {
+            if (f.Name.StartsWith(".") || (f.Attributes & FileAttributes.ReparsePoint)!=0) continue;
+            if (f is FileInfo) {
+                if (IsAssemblyFile(f.FullName)) yield return f.FullName;
+                continue;
+            }
+            var v=VersionOf(f.Name);
+            if (v!=null && v!=branch) continue;
+            if (CI.Equals(f.Name,"RimUnityRuntime") && File.Exists(Path.Combine(f.FullName,"runtime.json"))) continue;
+            foreach(var file in InAssemblies(f.FullName,branch)) yield return file;
+        }
+    }
+
+    public static List<string> SelectedFiles(string root, Version game)
+    {
+        game=new Version(game.Major,game.Minor);
+        var files=new List<string>();
+        var seen=new HashSet<string>(CI);
+        foreach(string load in LoadRoots(root,game)) {
+            string dir=Child(load,"Assemblies");
+            if (dir==null) continue;
+            var branch=Path.GetRelativePath(root,load).Replace('\\','/').Split('/').Select(VersionOf)
+                .LastOrDefault(v=>v!=null) ?? game;
+            foreach(string file in InAssemblies(dir,branch))
+                if (seen.Add(Path.GetRelativePath(dir,file).Replace('\\','/'))) files.Add(file);
+        }
+        return files;
+    }
+
+    private static List<string> AssembliesBelow(string root) => SelectedFiles(root,TargetVersion(root));
 
 	/// <summary>
 	/// Whether a file is an assembly that preparation takes and a stamp lists: a .dll, or a .rimunity file. RimUnity (the
@@ -405,56 +511,24 @@ internal static class ModPrep
 		}
 	}
 
-	/// <summary>
-	/// Whether the folder is as the stamp describes it: every assembly listed is there at its size, and the folders
-	/// that hold them hold no other assembly. An assembly in a folder that had none when the stamp was written is not
-	/// seen here; the loader's hook asks for each assembly the game loads whether the stamp lists it (hooks/ModPrepHost.cs).
-	/// </summary>
-	public static bool StampHolds(string root, Dictionary<string, long> listed)
-	{
-		try
-		{
-			DateTime written = File.GetLastWriteTimeUtc(Path.Combine(root, StampName));
-            var perFolder = new Dictionary<string, int>(StringComparer.Ordinal);
-			foreach (KeyValuePair<string, long> entry in listed)
-			{
-				var info = new FileInfo(Path.Combine(root, entry.Key));
-				if (!info.Exists || info.Length != entry.Value || !IsAssemblyFile(info.FullName) || info.LastWriteTimeUtc > written.AddSeconds(2))
-				{
-					return false;
-				}
-				perFolder.TryGetValue(info.DirectoryName, out int count);
-				perFolder[info.DirectoryName] = count + 1;
-			}
-			foreach (KeyValuePair<string, int> folder in perFolder)
-			{
-				int found = 0;
-				foreach (string file in Directory.EnumerateFiles(folder.Key))
-				{
-					if (IsAssemblyFile(file))
-					{
-						found++;
-					}
-				}
-				if (found != folder.Value)
-				{
-					return false;
-				}
-			}
-			return true;
-		}
-		catch (Exception)
-		{
-			return false;
-		}
-	}
+    // Re-evaluate the plan: LoadFolders.xml, game version and enabled mods can
+    // all change without the old assembly directories being modified.
+    public static bool StampHolds(string root, Dictionary<string,long> listed)
+    {
+        try { return InventoryMatches(root,listed,AssembliesBelow(root)); }
+        catch (Exception) { return false; }
+    }
 
 	// Offline discovery already has the paths. Compare that inventory with the stamp
 	// instead of enumerating each parent again. A new version folder must be a miss.
 	public static bool PreparedInventory(string root, List<string> files)
 	{
-		var listed = ReadStamp(root);
-		if (listed == null || listed.Count < files.Count || files.Count == 0) return false;
+		return InventoryMatches(root,ReadStamp(root),files);
+    }
+
+    private static bool InventoryMatches(string root,Dictionary<string,long> listed,List<string> files)
+    {
+        if (listed==null || listed.Count!=files.Count) return false;
 		DateTime cutoff = File.GetLastWriteTimeUtc(Path.Combine(root, StampName)).AddSeconds(2);
 		foreach (string file in files)
 		{
@@ -464,8 +538,7 @@ internal static class ModPrep
 			if (!info.Exists || info.Length != length || info.LastWriteTimeUtc > cutoff || !IsAssemblyFile(file))
 				return false;
 		}
-		// Historical stamps can include assemblies under folders skipped by discovery.
-		return listed.Count == files.Count || StampHolds(root, listed);
+		return true;
 	}
 
 	public static bool IsPrepared(string root)
@@ -484,11 +557,11 @@ internal static class ModPrep
 	}
 
 	/// <summary>Prepares every assembly below the folder in place and stamps the folder.</summary>
-	public static Result PrepareFolder(string root, InMemoryResolver resolver, Action<string> log)
+	public static Result PrepareFolder(string root, InMemoryResolver resolver, Action<string> log, Version game = null)
 	{
 		try
 		{
-			return PrepareFolderCore(root, resolver, log);
+			return PrepareFolderCore(root, resolver, log, game ?? TargetVersion(root));
 		}
 		finally
 		{
@@ -496,19 +569,12 @@ internal static class ModPrep
 		}
 	}
 
-	private static Result PrepareFolderCore(string root, InMemoryResolver resolver, Action<string> log)
+	private static Result PrepareFolderCore(string root, InMemoryResolver resolver, Action<string> log, Version game)
 	{
 		var result = new Result();
 		Dictionary<string, (int Original, int Prepared)> before = ReadOriginals(root);
 		var originals = new Dictionary<string, (int Original, int Prepared)>(StringComparer.OrdinalIgnoreCase);
-		foreach (string folder in Directory.GetDirectories(root))
-		{
-			if (VersionOf(Path.GetFileName(folder)) != null)
-			{
-				result.VersionFolders.Add(Path.GetFileName(folder));
-			}
-		}
-		var inputs = AssembliesBelow(root).ToList();
+        var inputs = SelectedFiles(root,game);
 		foreach (string file in inputs)
 		{
 			result.Files++;
@@ -575,7 +641,7 @@ internal static class ModPrep
 			}
 		}
 		WriteOriginals(root, originals);
-        if (result.ProblemsThatMatter(new Version(1,7)).Count==0) WriteStampFiles(root, inputs);
+        if (result.ProblemsThatMatter(game).Count==0) WriteStampFiles(root, inputs);
         else File.Delete(Path.Combine(root,StampName));
 		return result;
 	}

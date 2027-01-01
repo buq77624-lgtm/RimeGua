@@ -226,7 +226,7 @@ final class HomeControls {
     void addResources(LinearLayout card, String cache, View.OnClickListener textures, View.OnClickListener browse) {
         divider(card);
         card.addView(LauncherUi.settingRow(context, pal, "贴图优化与异常修复",
-                "安全瘦身超大 PNG（同步遮罩）· 贴图缓存 " + cache,
+                "缩小独立 PNG，跳过遮罩组· 贴图缓存 " + cache,
                 LauncherUi.tintedButton(context, pal, "前往优化 ›", textures)));
         divider(card);
         card.addView(LauncherUi.settingRow(context, pal, "目录与文件位置", "查看本体、模组、存档与排序快照目录",

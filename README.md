@@ -12,15 +12,17 @@
 
 安装包不带游戏和 DLC。你需要从自己的电脑上导入正版游戏文件。导入后可以离线玩，下载工坊模组和在线翻译时才需要联网。
 
+在「设置 → 游戏与存档 → 退出游戏后」可选择返回启动器，默认返回系统桌面。切到后台不会触发退出。
+
 ## Steam 登录与订阅
 
-公开模组可以先用游客连接。查看个人订阅时，在「创意工坊 → 账号」点「连接个人订阅 → App 验证」，用同一部手机打开 Steam，核对并批准本次登录。Steam 提供动态码时也可输入五位码。扫码登录仍可用。
+公开模组可以先用游客连接。查看个人订阅或使用云存档时，在「创意工坊 → 账号」点「连接个人账号 → App 验证」，用同一部手机打开 Steam，核对并批准本次登录。Steam 提供动态码时也可输入五位码。扫码登录仍可用。
 
-第三方登录存在账号风险。仅批准本人发起的请求。密码和验证码不写入文件，登录令牌通过 Android Keystore 加密保存。可以在「账号」中清除个人登录记录。
+第三方登录存在账号风险。仅批准本人发起的请求。密码和验证码不写入文件，登录令牌通过 Android Keystore 加密保存。登录成功后下次启动会尝试恢复。选「切到匿名并记住」可保留加密记录，选「退出登录」会清除个人登录记录。停止服务后下次启动不会主动连接。
 
 ## 开始使用
 
-1. 准备支持 Vulkan 的 **ARM64** 安卓设备，系统为 **Android 8.0 或更新版本**。1.3 的适配目标为 **RimWorld 1.7.5041**。
+1. 准备支持 Vulkan 的 **ARM64** 安卓设备，系统为 **Android 8.0 或更新版本**。1.3.1 的适配目标为 **RimWorld 1.7.5041**。
 2. 下载签名 APK。同包名、同签名的旧版 RimeGua 可直接覆盖安装。重要存档可先在「存档」备份。
 3. 把电脑上的游戏目录打成标准 ZIP，复制到安卓设备。在启动器导入本体，确认识别出的版本和 DLC。
 4. 打开「模组」，先导入模组 ZIP，再导入对应排序文件。检查缺失前置和冲突，保存排序。带程序集的模组可提前执行离线预编译。
@@ -33,17 +35,17 @@
 | 入口 | 常用操作 |
 | --- | --- |
 | 首页 | 启动游戏、切换性能模式、导入模组或存档、查看任务和下载队列。升级保留自定义布局，点「编辑首页 → 还原 → 完成」可套用新布局。 |
-| 存档 | 在游戏存档、游戏版本与启动器之间切换。读档前可核对游戏版本和模组。 |
+| 存档 | 在游戏存档、游戏版本与启动器之间切换。读档前可核对游戏版本和模组。可[手动上传或下载 Steam 云存档](docs/STEAM-CLOUD.md)。 |
 | 模组 | 检查前置、拖动调序、导入导出 RML、保存快照。点本地模组可以搜索条目或缺失前置、切换更新来源。 |
 | 工坊 | 浏览 Steam 创意工坊、查看订阅、管理下载和更新。也可导入自己的模组源列表。下载完成后到「模组」启用并保存排序。 |
 | 翻译 | 配置翻译接口，扫描未汉化词条、编辑译文或分析报错日志。 |
 | 文件 | 浏览或导出文件、检查备份、优化贴图、查看存储占用。 |
-| 顶部「外观」 | 极简、双子星、夏莱 BA 各自记住明暗。壁纸、启动动画和预览也在这里。 |
+| 顶部「外观」 | 极简、双子星、夏莱 BA 各自记住明暗。切换风格时保留当前页面，壁纸、启动动画和预览也在这里。 |
 | 顶部「设置」 | 搜索「圆角」「帧率」「HUD」「预编译」等关键词，直接打开相应工具。 |
 
 ### 手机圆角挡住了按钮
 
-在「首页 → 显示区域」选择小圆角或大圆角，按需微调左右、上下留边。依次试点四角，确认能触摸后保存。完整退出游戏，重新启动后生效。默认全屏，可随时在同一处恢复。[校准方法](docs/LAUNCHER-WORKSHOP.md#给游戏画面留出圆角空间) · [搜索前置与更新来源](docs/LAUNCHER-WORKSHOP.md#从模组管理搜索条目和前置)
+在「首页 → 显示区域」选择小圆角或大圆角，也可以手动框选并分别微调四边。点「全屏预览」试点四角，确认能触摸后保存。完整退出游戏，重新启动后生效。默认全屏，可随时在同一处恢复。[校准方法](docs/LAUNCHER-WORKSHOP.md#给游戏画面留出圆角空间) · [搜索前置与更新来源](docs/LAUNCHER-WORKSHOP.md#从模组管理搜索条目和前置)
 
 「模组 → 方案与工具 → 离线预编译与体检」可提前处理带程序集的模组。下次启动能否复用缓存取决于模组文件和预处理规则是否有变化。自动排序后仍可按模组作者的要求手动调整。
 
@@ -57,7 +59,7 @@
 
 ## 我的游戏和模组能用吗？
 
-1.3 主要适配游戏 1.7.5041。PC 模组可以直接按原目录导入，需要兼容处理的程序集由 ModPrep 准备。遇到红字，可以先看是不是少了前置。有些带原生扩展的模组，或者改到同一段游戏逻辑的模组，可能还要单独排查。模组「历史版本」只使用设备上已有的备份，回退前会保留当前版本。
+1.3.1 主要适配游戏 1.7.5041。PC 模组可以直接按原目录导入，需要兼容处理的程序集由 ModPrep 准备。遇到红字，可以先看是不是少了前置。有些带原生扩展的模组，或者改到同一段游戏逻辑的模组，可能还要单独排查。模组「历史版本」只使用设备上已有的备份，回退前会保留当前版本。
 
 ## 代码结构
 
@@ -101,7 +103,7 @@ AI credits acknowledge development assistance, not official endorsement or direc
 
 ## English
 
-RimeGua is an unofficial launcher and fork of [Port17](https://github.com/samilry/rimworld-android-port) for running the PC build of RimWorld locally on ARM64 Android devices with Vulkan. Release 1.3 targets RimWorld 1.7.5041. Import your own legally obtained PC game and DLC files.
+RimeGua is an unofficial launcher and fork of [Port17](https://github.com/samilry/rimworld-android-port) for running the PC build of RimWorld locally on ARM64 Android devices with Vulkan. Release 1.3.1 targets RimWorld 1.7.5041. Import your own legally obtained PC game and DLC files.
 
 The launcher supports game-version switching, saves, load-order editing, offline mod preparation, Steam Workshop downloads, translation tools, and file management. The optional TPS+ mod reduces repeated work queries and includes an in-game comparison tool.
 

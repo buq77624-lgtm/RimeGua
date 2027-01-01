@@ -69,7 +69,12 @@ namespace PortModPrep
 				}
 
 				var sw = Stopwatch.StartNew();
-				var targetDirs = CollectTargetModDirs(ext, modsDir, mode, cancelPath);
+				var selected = modPrepType.GetMethod("SelectedFiles",BindingFlags.Public|BindingFlags.Static);
+                var version = modPrepType.GetMethod("TargetVersion",BindingFlags.Public|BindingFlags.Static);
+                if (selected==null || version==null) throw new IOException("请先更新启动器运行时，再执行预编译。");
+                var game = (Version)version.Invoke(null,new object[]{gameDir});
+                var targetDirs = CollectTargetModDirs(ext, modsDir, mode, cancelPath,
+                    dir => (List<string>)selected.Invoke(null,new object[]{dir,game}));
 				long scanMs = sw.ElapsedMilliseconds;
 				long lastProgressMs = scanMs;
 				bool tightHeap = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DOTNET_GCHeapHardLimit"));
@@ -120,7 +125,7 @@ namespace PortModPrep
 							foreach (string file in target.Files) modDllBytes += new FileInfo(file).Length;
 							Action<string> logger = line => Console.WriteLine("[modprep] " + line);
 							object report = prepareFn.Invoke(null, new object[] { dir, logger });
-                            var problems = report?.GetType().GetMethod("ProblemsThatMatter")?.Invoke(report, new object[] { new Version(1, 7) }) as List<string>;
+                            var problems = report?.GetType().GetMethod("ProblemsThatMatter")?.Invoke(report, new object[] { game }) as List<string>;
                             if (problems != null && problems.Count > 0)
                             {
                                 File.Delete(Path.Combine(dir, stampName));
@@ -192,7 +197,7 @@ namespace PortModPrep
 			internal readonly List<string> Files = new List<string>();
 		}
 
-		private static List<Target> CollectTargetModDirs(string ext, string modsDir, string mode, string cancelPath)
+		private static List<Target> CollectTargetModDirs(string ext, string modsDir, string mode, string cancelPath, Func<string,List<string>> select)
 		{
 			var result = new List<Target>();
 			if (!Directory.Exists(modsDir)) return result;
@@ -217,8 +222,8 @@ namespace PortModPrep
 					target.Id = NormalizePkgId(ReadPackageId(dir));
 					if (!activeIds.Contains(target.Id)) continue;
 				}
-				try { VisitAssemblies(dir, 0, target.Files); }
-				catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+				try { target.Files.AddRange(select(dir)); }
+				catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is TargetInvocationException)
 				{
 					// One unreadable mod must not prevent all other mods from preparing.
 					target.ScanFailure = ex;
@@ -282,29 +287,6 @@ namespace PortModPrep
 			catch { }
 			return null;
 		}
-
-        // Match the launcher's candidate folders, including third-party version layouts.
-        private static bool IsModAssembly(string path) =>
-            path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
-            path.EndsWith(".rimunity", StringComparison.OrdinalIgnoreCase);
-
-        // Directory and assembly discovery share one enumeration. Never descend into
-        // texture trees or RimUnity's private runtime.
-        private static void VisitAssemblies(string folder, int depth, List<string> files)
-        {
-            if (depth > 6) return;
-            foreach (FileSystemInfo entry in new DirectoryInfo(folder).EnumerateFileSystemInfos()) {
-                if (entry is FileInfo) {
-                    if (!entry.Name.StartsWith(".") && IsModAssembly(entry.Name)) files.Add(entry.FullName);
-                    continue;
-                }
-                string n = entry.Name.ToLowerInvariant();
-                if (n.StartsWith(".") || n=="textures" || n=="languages" || n=="sounds" ||
-                    n=="defs" || n=="patches" || n=="source" || n=="about" ||
-                    (n=="rimunityruntime" && File.Exists(Path.Combine(entry.FullName,"runtime.json")))) continue;
-                VisitAssemblies(entry.FullName, depth+1, files);
-            }
-        }
 
 		private static void ReleaseAndTrim(MethodInfo releaseFn, bool aggressive)
 		{

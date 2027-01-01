@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import shutil
 
 root = Path(__file__).resolve().parents[1]
 build = root / "build"
@@ -13,6 +14,7 @@ parser.add_argument("android", type=Path, help="Android SDK platform android.jar
 parser.add_argument("--providers", type=Path)
 parser.add_argument("--android-json", type=Path, default=build / "android-json.jar")
 parser.add_argument("--roslyn", type=Path, default=root / "downloads/roslyn/pkg")
+parser.add_argument("--cecil", type=Path, help="directory containing Mono.Cecil.dll for ModPrep regression")
 args = parser.parse_args()
 compiler = args.roslyn.resolve() / "tasks/netcore/bincore/csc.dll"
 for dep in (args.android, args.android_json, compiler):
@@ -28,6 +30,9 @@ if (build / "kxml2.jar").is_file():
 else:
     print("Skipping XML parser checks (place kxml2-2.3.0.jar at build/kxml2.jar to enable).")
 suites = {
+    "SteamPolicy": ("STEAM_POLICY_TEST", ["SteamPolicy"]),
+    "CloudCommands": ("CLOUD_IPC_TEST", ["CloudSaves", "CloudSync", "CloudCommands"]),
+    "CloudSaves": ("CLOUD_TEST", ["CloudSaves", "CloudSync"]),
     "WorkshopQueue": ("QUEUE_TEST", ["WorkshopQueue"]),
     "DepotResume": ("RESUME_TEST", ["DepotResume"]),
     "UpdateTarget": ("UPDATE_TEST", ["UpdateTarget", "HeadlessHost"]),
@@ -45,7 +50,7 @@ def runtime_refs():
         raise SystemExit("Install Microsoft.NETCore.App 8 to run Workshop tests.")
     version, folder = max(matches, key=lambda match: tuple(map(int, match[0].split("."))))
     return ["-r:" + str(path) for path in (Path(folder)/version).glob("System.*.dll")
-            if "Native" not in path.name]
+            if "Native" not in path.name] + ["-r:" + str(Path(folder)/version/"netstandard.dll")]
 
 
 with tempfile.TemporaryDirectory(dir=build, prefix="regression-") as work:
@@ -60,6 +65,11 @@ with tempfile.TemporaryDirectory(dir=build, prefix="regression-") as work:
             "com.local.waylith.port." + test.stem, *extra)
 
     refs = runtime_refs()
+    if args.cecil:
+        shutil.copy2(args.cecil / "Mono.Cecil.dll", work)
+        run("dotnet",compiler,"-nologo","-target:exe","-out:PrepTest.dll","-nostdlib+",
+            *refs,"-r:Mono.Cecil.dll",root/"patch/ModPrep.cs",root/"tests/ModPrepSelectionTest.cs")
+        run("dotnet","exec","--runtimeconfig",compiler.with_suffix(".runtimeconfig.json"),"PrepTest.dll")
     for name, (symbol, modules) in suites.items():
         dll = f"{name}Test.dll"
         run("dotnet", compiler, "-nologo", "-target:exe", "-out:" + dll, "-nostdlib+",
@@ -72,4 +82,4 @@ with tempfile.TemporaryDirectory(dir=build, prefix="regression-") as work:
         output = result.stdout.decode("utf-8", errors="replace").strip()
         print(output if result.returncode else output.splitlines()[-1])
         result.check_returncode()
-    print(f"Passed {len(tests)} Java and {len(suites)} C# suites.")
+    print(f"Passed {len(tests)} Java and {len(suites)+int(bool(args.cecil))} C# suites.")

@@ -21,7 +21,7 @@ public final class HomeLayoutTest {
         layout.cards.move(3,0);
         layout.wide|=8;
         require(data.isEmpty());
-        for(int mask=0;mask<256;mask+=2){
+        for(int mask=0;mask<512;mask+=2){
             layout.hidden=mask;
             layout.save(prefs);
             HomeLayout read=new HomeLayout(prefs);
@@ -29,12 +29,12 @@ public final class HomeLayoutTest {
             for(boolean banner:new boolean[]{false,true}){
                 int actual=0;
                 for(int id:read.visible(banner))actual|=1<<id;
-                require(actual==((banner?255:127)&~mask));
+                require(actual==((banner?511:383)&~mask));
             }
         }
         layout.reset();
         layout.save(prefs);
         require(Arrays.equals(new HomeLayout(prefs).visible(true),new int[]{0,1,2,7}));
-        System.out.println("PASS 256 visibility combinations, independent ordering, draft, width, reset");
+        System.out.println("PASS 512 visibility combinations, independent ordering, draft, width, reset");
     }
 }

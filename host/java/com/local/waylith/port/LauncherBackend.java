@@ -187,7 +187,6 @@ final class LauncherBackend
         int backedUpCount;
         int skippedDdsCount;
         int skippedUnsafeCount;
-        int pairedMaskCount;
         long estimatedVramSavedBytes;
         final List<File> oversizedFiles = new ArrayList<File>();
     }
@@ -4116,12 +4115,13 @@ final class LauncherBackend
         "particle", "particles", "shader", "shaders", "mask", "masks",
         "normal", "normals", "bump", "atlas", "linked", "pipe", "pipes",
         "conduit", "conduits", "terrain", "floor", "floors", "water", "snow",
-        "sky", "world", "planet", "uncompressed"
+        "sky", "world", "planet", "uncompressed", "sprite", "sprites", "sheet", "spritesheet",
+        "animation", "animations", "anim", "frames", "overlay", "shadow", "shadows", "glow", "emission", "specular", "height", "alphamask", "normalmap"
     ));
 
     static boolean isInTexturesTree(File modsRoot, File f)
     {
-        if (modsRoot == null || f == null) return false;
+        if (modsRoot == null || f == null || !TextureFiles.inside(modsRoot,f)) return false;
         String modsPrefix = modsRoot.getAbsolutePath();
         String abs = f.getAbsolutePath();
         if (!abs.startsWith(modsPrefix)) return false;
@@ -4275,14 +4275,7 @@ final class LauncherBackend
         if (!isInTexturesTree(modsRoot, pngFile)) return false;
         String stem = stemWithoutPng(name);
         if (stem.isEmpty()) return false;
-        File parent = pngFile.getParentFile();
-        if (stem.length() > 1 && (stem.endsWith("m") || stem.endsWith("M")))
-        {
-            String basePng = stem.substring(0, stem.length() - 1) + ".png";
-            if (hasSiblingIgnoreCase(parent, basePng)) return false;
-        }
-        if (hasSiblingIgnoreCase(parent, stem + ".dds")) return false;
-        return !hasUnsafePathTokens(modsRoot, pngFile);
+        return !hasUnsafePathTokens(modsRoot, pngFile) && TextureFiles.standalone(pngFile);
     }
 
     static int[] computeAlignedTargetDim(int w, int h, int maxDim)
@@ -4291,17 +4284,14 @@ final class LauncherBackend
         if (w <= maxDim && h <= maxDim) return null;
         int minSide = Math.min(w, h);
         int maxSide = Math.max(w, h);
-        if (maxSide >= minSide * 3) return null;
-        double ratio = Math.min((double) maxDim / (double) w, (double) maxDim / (double) h);
-        int nw = (int) ((Math.round(w * ratio) + 2L) / 4L) * 4;
-        int nh = (int) ((Math.round(h * ratio) + 2L) / 4L) * 4;
-        nw = Math.max(4, Math.min(maxDim, nw));
-        nh = Math.max(4, Math.min(maxDim, nh));
-        if ((long) nw * (long) nh >= (long) w * (long) h) return null;
-        double origAspect = (double) w / (double) h;
-        double newAspect = (double) nw / (double) nh;
-        if (Math.abs(newAspect / origAspect - 1.0) > 0.025) return null;
-        return new int[] { nw, nh };
+        if (maxSide >= (long)minSide * 3 || (long)w*h>16777216L) return null;
+        // Require an exact aspect ratio and whole 4x4 blocks. Do not stretch sprites.
+        int a=w,b=h;
+        while(b!=0) { int r=a%b; a=b; b=r; }
+        int unitW=w/a, unitH=h/a;
+        int factor=(maxDim/Math.max(unitW,unitH)) & ~3;
+        if(factor<4 || factor>=a) return null;
+        return new int[]{unitW*factor,unitH*factor};
     }
 
     static int[] scaleRgbaStraight(int[] src, int sw, int sh, int dw, int dh, boolean isMask)
@@ -4415,15 +4405,10 @@ final class LauncherBackend
         opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
         opts.inPremultiplied = false;
         opts.inScaled = false;
-        // On huge 2K/4K source textures (>4M pixels), pre-subsample 2x during native decode when
-        // exact 2x division still stays >= target size: cuts peak 4096^2 decode RAM from ~128 MB to ~32 MB
-        // and speeds up downscaling ~4x without sacrificing straight-alpha mod4 quality.
-        if (!isMask && pixels > 4000000L
-            && (bounds[0] % 2 == 0) && (bounds[1] % 2 == 0)
-            && (bounds[0] / 2) >= nw && (bounds[1] / 2) >= nh)
-        {
-            opts.inSampleSize = 2;
-        }
+        // Point subsampling before the alpha-weighted pass can erase thin lines.
+        // Decode at source resolution or skip if there is insufficient headroom.
+        Runtime runtime=Runtime.getRuntime();
+        if (pixels*8L+nw*(long)nh*8L+16777216L > runtime.maxMemory()-(runtime.totalMemory()-runtime.freeMemory())) return false;
         Bitmap src = BitmapFactory.decodeFile(srcFile.getAbsolutePath(), opts);
         if (src == null) return false;
         int sw = src.getWidth();
@@ -4446,7 +4431,7 @@ final class LauncherBackend
         try
         {
             dst = Bitmap.createBitmap(nw, nh, Bitmap.Config.ARGB_8888);
-            try { dst.setPremultiplied(false); } catch (Throwable ignored) {}
+            dst.setPremultiplied(false);
             dst.setPixels(dstPx, 0, nw, 0, 0, nw, nh);
             FileOutputStream out = new FileOutputStream(dstTmp);
             boolean ok;
@@ -4470,17 +4455,17 @@ final class LauncherBackend
             if (dst != null) dst.recycle();
         }
 
-        int[] check = readImageBounds(dstTmp);
-        return check != null && check[0] == nw && check[1] == nh;
-    }
-
-    private static void safeReplaceFile(File tmp, File target) throws IOException
-    {
-        if (!tmp.renameTo(target))
-        {
-            copyFile(tmp, target);
-            tmp.delete();
-        }
+        Bitmap decoded=BitmapFactory.decodeFile(dstTmp.getAbsolutePath(),opts);
+        if (decoded==null) return false;
+        try {
+            if (decoded.getWidth()!=nw || decoded.getHeight()!=nh) return false;
+            int[] row=new int[nw];
+            for(int y=0;y<nh;y++) {
+                decoded.getPixels(row,0,nw,0,y,nw,1);
+                for(int x=0;x<nw;x++) if (row[x]!=dstPx[y*nw+x]) return false;
+            }
+            return true;
+        } finally { decoded.recycle(); }
     }
 
     private static String relPathUnder(File root, File f)
@@ -4516,6 +4501,12 @@ final class LauncherBackend
         return new long[] { count, bytes };
     }
 
+    private static void markTextureRebuild(Context c) {
+        File cache = new File(rwUserDir(c),"TextureCache");
+        cache.mkdirs();
+        writeUtf8Atomic(new File(cache,"atlas-rebuild.txt"),"launcher PNG change");
+    }
+
     static long invalidateStaleTextureCaches(Context c)
     {
         long freed = 0L;
@@ -4539,28 +4530,9 @@ final class LauncherBackend
                 astc1.mkdirs();
                 freed += astcBytes;
             }
-            File v47 = new File(texCache, "v47");
-            File[] tiers = v47.listFiles();
-            if (tiers != null)
-            {
-                for (int i = 0; i < tiers.length; i++)
-                {
-                    File tier = tiers[i];
-                    if (!tier.isDirectory()) continue;
-                    File[] packs = tier.listFiles();
-                    if (packs == null) continue;
-                    for (int j = 0; j < packs.length; j++)
-                    {
-                        File p = packs[j];
-                        String n = p.getName();
-                        if (n.startsWith("pages.") && (n.endsWith(".zip") || n.endsWith(".zip.lock")))
-                        {
-                            long len = p.length();
-                            if (p.delete()) freed += len;
-                        }
-                    }
-                }
-            }
+            // StartupHook honors this marker across all texture cache versions and tiers.
+            // It is also set before the first edit in case the process is interrupted.
+            markTextureRebuild(c);
             File gppCache = new File(new File(rw, "Config"), "GppDdsVram_17.txt");
             if (gppCache.isFile())
             {
@@ -4610,7 +4582,7 @@ final class LauncherBackend
         }
 
         int flags = 0;
-        if (!isInTexturesTree(modsRoot, modFile) || hasUnsafePathTokens(modsRoot, modFile))
+        if (!isSafeTextureCandidate(modsRoot, modFile) || (long)curWh[0]*bakWh[1]!=(long)curWh[1]*bakWh[0])
         {
             flags |= 16;
         }
@@ -4699,10 +4671,8 @@ final class LauncherBackend
             {
                 try
                 {
-                    File tmp = new File(modFile.getParentFile(), modFile.getName() + ".port17tmp");
-                    copyFile(b, tmp);
-                    safeReplaceFile(tmp, modFile);
-                    b.delete();
+                    if (restored==0) markTextureRebuild(c);
+                    if (!TextureFiles.inside(modsRoot,modFile) || !TextureFiles.restore(backupRoot,b,modFile)) continue;
                     pruneEmptyDirs(b.getParentFile(), backupRoot);
                     restored++;
                 }
@@ -4710,7 +4680,10 @@ final class LauncherBackend
             }
             else if ((flags & 1) != 0)
             {
-                if (b.delete())
+                boolean identical=false;
+                try { identical=TextureFiles.snapshot(b).equals(TextureFiles.snapshot(modFile)); }
+                catch (IOException ignored) {}
+                if (identical && b.delete())
                 {
                     pruneEmptyDirs(b.getParentFile(), backupRoot);
                     droppedUnchanged++;
@@ -4760,7 +4733,12 @@ final class LauncherBackend
             if (m == null && !id.endsWith("_steam")) m = installed.get(id + "_steam");
             if (m == null || !m.dir.getAbsolutePath().startsWith(modsRoot.getAbsolutePath())) continue;
             res.scannedMods++;
-            scanTexturesInDir(modsRoot, m.dir, maxDim, res, cancel);
+            HashSet<File> roots=new HashSet<>();
+            for(File dir:ModLoadFolders.roots(m.dir)) {
+                File tex=ModLoadFolders.child(dir,"Textures");
+                if(tex!=null && roots.add(tex) && TextureFiles.inside(modsRoot,tex))
+                    scanTexturesInDir(modsRoot,backupRoot,tex,maxDim,res,cancel);
+            }
             if (cb != null && (idx % 15 == 0 || idx == active.size()))
             {
                 cb.onProgress((idx * 95) / Math.max(1, active.size()), "扫描贴图进度：" + idx + "/" + active.size() + " 模组，可安全瘦身 " + res.oversizedCount + " 张...");
@@ -4770,7 +4748,7 @@ final class LauncherBackend
         return res;
     }
 
-    private static void scanTexturesInDir(File modsRoot, File dir, int maxDim, TextureScanResult res, AtomicBoolean cancel)
+    private static void scanTexturesInDir(File modsRoot, File backupRoot, File dir, int maxDim, TextureScanResult res, AtomicBoolean cancel)
     {
         if (cancel != null && cancel.get()) return;
         File[] list = dir.listFiles();
@@ -4778,6 +4756,7 @@ final class LauncherBackend
         for (File f : list)
         {
             if (cancel != null && cancel.get()) return;
+            if (java.nio.file.Files.isSymbolicLink(f.toPath())) continue;
             if (f.isDirectory())
             {
                 String nm = f.getName().toLowerCase(Locale.US);
@@ -4785,7 +4764,7 @@ final class LauncherBackend
                 {
                     continue;
                 }
-                scanTexturesInDir(modsRoot, f, maxDim, res, cancel);
+                scanTexturesInDir(modsRoot, backupRoot, f, maxDim, res, cancel);
             }
             else if (f.isFile())
             {
@@ -4794,7 +4773,7 @@ final class LauncherBackend
                 res.totalPngs++;
                 res.totalPngBytes += f.length();
                 if (f.length() < 32 * 1024) continue;
-                if (!isSafeTextureCandidate(modsRoot, f))
+                if (!isSafeTextureCandidate(modsRoot, f) || new File(backupRoot,relPathUnder(modsRoot,f)).exists())
                 {
                     String stem = stemWithoutPng(f.getName());
                     if (hasSiblingIgnoreCase(f.getParentFile(), stem + ".dds")) res.skippedDdsCount++;
@@ -4809,9 +4788,7 @@ final class LauncherBackend
                     res.oversizedCount++;
                     res.oversizedBytes += f.length();
                     res.oversizedFiles.add(f);
-                    List<File> masks = findPairedMasks(f);
-                    res.pairedMaskCount += masks.size();
-                    long savedPx = ((long) wh[0] * wh[1] - (long) target[0] * target[1]) * (1L + masks.size());
+                    long savedPx = (long)wh[0]*wh[1] - (long)target[0]*target[1];
                     if (savedPx > 0L) res.estimatedVramSavedBytes += (savedPx * 4L) / 3L;
                 }
                 else if (wh[0] > maxDim || wh[1] > maxDim)
@@ -4826,7 +4803,7 @@ final class LauncherBackend
     {
         File modsRoot = modsDir(c);
         File backupRoot = texBackupDir(c);
-        int done = 0, masksDone = 0, skipped = 0, oomSkipped = 0;
+        int done = 0, skipped = 0, oomSkipped = 0;
         long bytesBefore = 0L, bytesAfter = 0L, vramSaved = 0L;
 
         for (int i = 0; i < files.size(); i++)
@@ -4847,36 +4824,9 @@ final class LauncherBackend
                 if (target == null) { skipped++; continue; }
                 int nw = target[0], nh = target[1];
 
-                List<File> masks = findPairedMasks(f);
-                List<File> validMasks = new ArrayList<File>();
-                List<File> maskTmps = new ArrayList<File>();
-                boolean maskOk = true;
-                for (int mi = 0; mi < masks.size(); mi++)
-                {
-                    File mf = masks.get(mi);
-                    int[] mwh = readImageBounds(mf);
-                    if (mwh == null || mwh[0] != wh[0] || mwh[1] != wh[1])
-                    {
-                        maskOk = false;
-                        break;
-                    }
-                    File mTmp = new File(mf.getParentFile(), mf.getName() + ".port17tmp");
-                    createdTmps.add(mTmp);
-                    if (!downscalePngStraight(mf, mTmp, nw, nh, true))
-                    {
-                        maskOk = false;
-                        break;
-                    }
-                    validMasks.add(mf);
-                    maskTmps.add(mTmp);
-                }
-                if (!maskOk)
-                {
-                    for (int ti = 0; ti < createdTmps.size(); ti++) createdTmps.get(ti).delete();
-                    skipped++;
-                    continue;
-                }
-
+                File dBak = new File(backupRoot, relPathUnder(modsRoot, f));
+                if (dBak.exists()) { skipped++; continue; }
+                String before=TextureFiles.snapshot(f);
                 File dTmp = new File(f.getParentFile(), f.getName() + ".port17tmp");
                 createdTmps.add(dTmp);
                 if (!downscalePngStraight(f, dTmp, nw, nh, false))
@@ -4886,36 +4836,15 @@ final class LauncherBackend
                     continue;
                 }
 
-                // Back up originals only after all tmp outputs succeeded & passed dimension verification
-                File dBak = new File(backupRoot, relPathUnder(modsRoot, f));
-                if (!dBak.isFile()) copyFile(f, dBak);
-                for (int mi = 0; mi < validMasks.size(); mi++)
-                {
-                    File mf = validMasks.get(mi);
-                    File mBak = new File(backupRoot, relPathUnder(modsRoot, mf));
-                    if (!mBak.isFile()) copyFile(mf, mBak);
-                }
-
                 long origLen = f.length();
                 long tmpLen = dTmp.length();
-                safeReplaceFile(dTmp, f);
+                if (done==0) markTextureRebuild(c);
+                TextureFiles.optimize(backupRoot,dBak,f,dTmp,before);
                 bytesBefore += origLen;
                 bytesAfter += tmpLen;
                 done++;
                 vramSaved += (((long) wh[0] * wh[1] - (long) nw * nh) * 4L) / 3L;
 
-                for (int mi = 0; mi < validMasks.size(); mi++)
-                {
-                    File mf = validMasks.get(mi);
-                    File mTmp = maskTmps.get(mi);
-                    long mOrig = mf.length();
-                    long mLen = mTmp.length();
-                    safeReplaceFile(mTmp, mf);
-                    bytesBefore += mOrig;
-                    bytesAfter += mLen;
-                    masksDone++;
-                    vramSaved += (((long) wh[0] * wh[1] - (long) nw * nh) * 4L) / 3L;
-                }
             }
             catch (OutOfMemoryError oom)
             {
@@ -4936,16 +4865,16 @@ final class LauncherBackend
             if (cb != null && (i % 8 == 0 || i == files.size() - 1))
             {
                 cb.onProgress(((i + 1) * 100) / Math.max(1, files.size()),
-                    "已优化 " + done + "/" + files.size() + " 张（含遮罩 " + masksDone + "，跳过 " + skipped + "），预计省显存 " + formatBytes(vramSaved));
+                    "已优化 " + done + "/" + files.size() + " 张（跳过 " + skipped + "），预计省显存 " + formatBytes(vramSaved));
             }
         }
         long cacheCleared = (done > 0) ? invalidateStaleTextureCaches(c) : 0L;
-        return "完成：安全优化 " + done + " 张贴图" + (masksDone > 0 ? ("（同步遮罩 " + masksDone + " 张）") : "")
+        return "完成：安全优化 " + done + " 张贴图"
             + "，跳过 " + skipped + " 张"
             + (oomSkipped > 0 ? ("（其中超大解码内存不足跳过 " + oomSkipped + " 张）") : "")
             + "，预计省显存 " + formatBytes(vramSaved)
             + "，磁盘净变化 " + formatBytes(Math.max(0L, bytesBefore - bytesAfter))
-            + (cacheCleared > 0 ? ("，已清理旧图集/ASTC 缓存 " + formatBytes(cacheCleared)) : "")
+            + (cacheCleared > 0 ? ("，已请求重建图集，已清理 ASTC 缓存 " + formatBytes(cacheCleared)) : "")
             + "（原图已备份，可随时还原）。";
     }
 
@@ -4961,20 +4890,19 @@ final class LauncherBackend
         List<File> backups = new ArrayList<File>();
         collectFiles(backupRoot, backups);
         int restored = 0;
-        boolean stopped = false;
         for (int i = 0; i < backups.size(); i++)
         {
-            if (cancel != null && cancel.get()) { stopped = true; break; }
+            if (cancel != null && cancel.get()) break;
             File b = backups.get(i);
             String rel = relPathUnder(backupRoot, b);
             if (rel.isEmpty()) continue;
             File dst = new File(modsRoot, rel);
             try
             {
-                File tmp = new File(dst.getParentFile(), dst.getName() + ".port17tmp");
-                copyFile(b, tmp);
-                safeReplaceFile(tmp, dst);
-                b.delete();
+                if (restored==0) markTextureRebuild(c);
+                if (!TextureFiles.inside(modsRoot,dst) || readImageBounds(b)==null ||
+                        !TextureFiles.restore(backupRoot,b,dst)) continue;
+                pruneEmptyDirs(b.getParentFile(),backupRoot);
                 restored++;
             }
             catch (IOException ignored)
@@ -4985,11 +4913,7 @@ final class LauncherBackend
                 cb.onProgress(((i + 1) * 100) / Math.max(1, backups.size()), "已还原原图 " + restored + "/" + backups.size() + " 张...");
             }
         }
-        if (!stopped)
-        {
-            deleteRecursive(backupRoot);
-            backupRoot.mkdirs();
-        }
+        // Keep unprocessed backups if cancelled, changed or unreadable.
         if (restored > 0) invalidateStaleTextureCaches(c);
         return restored;
     }
@@ -9863,7 +9787,7 @@ final class LauncherBackend
         boolean valid;
         String sessionState = "Off";
         String account = "";
-        boolean personal, guestOnline, cooldown;
+        boolean personal, guestOnline, cooldown, cloudBusy;
         String message = "";
         String codePrompt = "";
         String guardChallenge = "";
@@ -9929,6 +9853,7 @@ final class LauncherBackend
             snap.sessionState = root.optString("sessionState", "Off");
             snap.account = root.optString("account", "");
             snap.personal = root.optBoolean("personal", false);
+            snap.cloudBusy = root.optBoolean("cloudBusy", false);
             snap.guestOnline = root.optBoolean("guestOnline", false);
             snap.cooldown = root.optBoolean("cooldown", false);
             snap.message = root.optString("message", "");

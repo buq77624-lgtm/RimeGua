@@ -376,7 +376,7 @@ final class WorkshopBrowser {
         filters.setPadding(0,d(shortHeight ? 3 : 7),0,d(shortHeight ? 4 : 8));
         if (privatePage()) {
             if ("subscriptions".equals(mode) && canBrowse()) picker("订阅状态",FILTER,filter,i -> {filter = i; controls(); applyFilter();});
-            if (!canBrowse()) filters.addView(pill("subscriptions".equals(mode) ? "连接个人订阅" : "连接游客服务", v -> a.showWsPane("account")));
+            if (!canBrowse()) filters.addView(pill("subscriptions".equals(mode) ? "连接个人账号" : "连接游客服务", v -> a.showWsPane("account")));
         } else {
             picker("排序", query.isEmpty() ? Arrays.copyOf(SORT,4) : SORT,sort,i -> {sort = i; reload();});
             if (sort == 0) picker("热门时间",WINDOW,window,i -> {window = i; reload();});

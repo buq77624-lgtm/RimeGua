@@ -49,6 +49,16 @@ namespace PortWorkshop
             catch { lease.Dispose(); throw; }
         }
 
+        internal static void WithGameFiles(string mods, Action operation)
+        {
+            lock (installGate)
+            {
+                using var lease = TryLease(mods);
+                if (lease == null) throw new IOException("游戏文件正被使用");
+                operation();
+            }
+        }
+
         // All replaces happen within the same filesystem. Old files are outside Mods.
         private static void Publish(string folder, string target, string root)
         {
@@ -125,9 +135,9 @@ namespace PortWorkshop
 							}
 						}
 
-                        if (HasAssemblies(folder))
+                        Version v=gameVersion ?? new Version(1,7);
+                        if (PortPlatform.HasModAssemblies(folder,v.Major,v.Minor))
                         {
-                            Version v=gameVersion ?? new Version(1,7);
                             string report=PortPlatform.PrepareModFolder(folder,v.Major,v.Minor,out string[] errors);
                             Console.WriteLine("[workshop-host] prep " + shown + ": " + report);
                             if (errors!=null && errors.Length>0)
@@ -196,9 +206,6 @@ namespace PortWorkshop
 			}
 		}
 
-        private static bool HasAssemblies(string folder) =>
-            Directory.EnumerateFiles(folder,"*",SearchOption.AllDirectories).Any(PortPlatform.IsModAssembly);
-
 		private static void MoveDirectoryCrossSafe(string src, string dst)
 		{
 			try
@@ -231,7 +238,31 @@ namespace PortWorkshop
 	{
 		private static string ipcDir;
 		private static string stateFile;
-		private static bool personalMode;
+		private static volatile bool personalMode;
+        private static bool rememberOnSuccess;
+        private static string ModeFile => Path.Combine(Session.PrivateDir,"start-mode");
+        private static void RememberMode(bool personal)
+        {
+            rememberOnSuccess = false;
+            try {
+                SteamMode.Save(Session.PrivateDir,personal);
+            } catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) {
+                try { File.Delete(ModeFile); } catch (Exception) {}
+                accountNotice = "无法保存下次启动的登录方式";
+            }
+        }
+
+        private static void RestoreMode()
+        {
+            try {
+                if (SteamMode.Restore(Session.PrivateDir,SteamAccess.Blocked(Session.PrivateDir))) {
+                    personalMode = true;
+                    Personal.Start();
+                }
+            } catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) {
+                accountNotice = "无法读取登录偏好，已使用匿名连接";
+            }
+        }
 		private static string accountNotice = "";
 		private static WorkshopQueue queue;
 		private static volatile bool shutdownRequested;
@@ -271,6 +302,8 @@ namespace PortWorkshop
 			stateFile = Path.Combine(ipcDir, "state.json");
 			Directory.CreateDirectory(ipcDir);
 
+			foreach (string stale in Directory.GetFiles(ipcDir, "cloud_*.json*"))
+				try { File.Delete(stale); } catch (IOException) { }
 			queue = new WorkshopQueue(ipcDir);
 			Downloads.ModsFolder = Path.Combine(extDir, "game", "Mods");
 			Downloads.GameVersion = ReadGameVersion(Path.Combine(extDir, "game", "Version.txt"));
@@ -278,6 +311,7 @@ namespace PortWorkshop
 
 			Console.WriteLine("[workshop-host] started for " + Downloads.ModsFolder + " (ver " + Downloads.GameVersion + ")");
 			Session.Start();
+			RestoreMode();
 			WriteStateSnapshot(force: true);
 
 			long tick = 0;
@@ -351,6 +385,21 @@ namespace PortWorkshop
 						Console.WriteLine("[workshop-host] cmd: " + cmd);
 						switch (cmd)
 						{
+							case "cloud_release":
+								rememberOnSuccess = false;
+								if (!CloudCommands.Busy)
+								{
+									CloudCommands.Release();
+									personalMode = false;
+									Personal.Stop();
+								}
+								break;
+							case "cloud_restore":
+							case "cloud_list":
+							case "cloud_download":
+							case "cloud_upload":
+								CloudCommands.Request(ipcDir, root, () => personalMode && !shutdownRequested);
+								break;
 							case "query_files":
 								Browse.Request(ipcDir, root);
 								break;
@@ -362,11 +411,16 @@ namespace PortWorkshop
 								Personal.Stop();
 								Session.Stop();
 								break;
-							case "personal_login":
-								if (Session.Online && !personalMode && !SteamAccess.Blocked(Session.PrivateDir)
+							case "resume_mode":
+                                if (!personalMode && SteamAccess.FreshRequest(GetStr(root,"expires"),
+                                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())) RestoreMode();
+                                break;
+                            case "personal_login":
+								if (!personalMode && !SteamAccess.Blocked(Session.PrivateDir)
 									&& SteamAccess.FreshRequest(GetStr(root,"expires"), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
 								{
 									accountNotice = "";
+									rememberOnSuccess = true;
 									personalMode = true;
 									Personal.Start();
 								}
@@ -383,6 +437,8 @@ namespace PortWorkshop
 								break;
 							case "back_to_guest":
 							case "sign_out":
+								RememberMode(false);
+								CloudCommands.Release();
 								personalMode = false;
 								Personal.Stop();
 								accountNotice = cmd == "sign_out"
@@ -434,7 +490,7 @@ namespace PortWorkshop
 								break;
 							case "switch_node":
 								accountNotice = "";
-								if (personalMode && Session.Online) Personal.SwitchNodeAndReconnect();
+								if (personalMode) Personal.SwitchNodeAndReconnect();
 								else Session.SwitchNodeAndReconnect();
 								break;
 							case "apply_net_config":
@@ -596,6 +652,7 @@ namespace PortWorkshop
 			{
 				bool personal = personalMode;
 				SessionState st = personal ? Personal.State : Session.State;
+                if (personal && rememberOnSuccess && st == SessionState.Online) RememberMode(true);
 				string qrUrl = personal && st == SessionState.SignedOut ? (Personal.QrUrl ?? "") : "";
 				UpdateQrCache(qrUrl);
 
@@ -619,6 +676,7 @@ namespace PortWorkshop
 					w.WriteNumber("qrSize", cachedQrSize);
 					w.WriteString("qrBits", cachedQrBits);
 					w.WriteBoolean("busy", Downloads.Busy);
+					w.WriteBoolean("cloudBusy", CloudCommands.Busy);
 					w.WriteString("status", Downloads.Status ?? "");
 					w.WriteBoolean("shuttingDown", shutdownRequested);
 					w.WriteNumber("updatedAt", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());

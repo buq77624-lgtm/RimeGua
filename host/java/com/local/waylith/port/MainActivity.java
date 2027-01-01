@@ -63,6 +63,7 @@ public final class MainActivity extends NativeActivity
 {
     private TextInputView textInput;
     private GameArea gameArea;
+    private android.hardware.display.DisplayManager.DisplayListener areaRotation;
 
     @Override public void onConfigurationChanged(android.content.res.Configuration config) {
         super.onConfigurationChanged(config);
@@ -102,7 +103,10 @@ public final class MainActivity extends NativeActivity
         }
         getWindow().setAttributes(attributes);
         gameArea = GameArea.read(this);
-        if (!gameArea.full()) gameArea.apply(this);
+        if (!gameArea.full()) {
+            gameArea.apply(this);
+            areaRotation=GameArea.watch(this,()->gameArea.apply(this));
+        }
         if (Build.VERSION.SDK_INT >= 28)
         {
             // Where the camera's hole is, for the game to keep its interface clear of it (cutoutRects): the insets come
@@ -1377,6 +1381,10 @@ public final class MainActivity extends NativeActivity
     @Override
     protected void onDestroy()
     {
+        if (areaRotation!=null) {
+            getSystemService(android.hardware.display.DisplayManager.class).unregisterDisplayListener(areaRotation);
+            areaRotation=null;
+        }
         if (clipboardListening) {
             clipboardListening = false;
             try {
@@ -2380,21 +2388,22 @@ public final class MainActivity extends NativeActivity
         });
     }
 
-    /**
-     * The game quits; called from the native side (the GLFW shim's glfwAndroidPrepareExit) just before the process ends
-     * by itself. The task goes with the activity, so that the game does not stay in the list of recent apps as a dead
-     * entry.
-     */
+    // Called only on the normal Application.Quit path. Submit requests before native exit
+    // can tear down this process. Neither backgrounding nor an engine restart enters here.
     public void finishGame(final boolean unused)
     {
-        runOnUiThread(new Runnable()
-        {
-            @Override
-            public void run()
-            {
-                finishAndRemoveTask();
-            }
-        });
+        if (CloudLifecycle.returns(this)) {
+            try {
+                Intent launcher = new Intent(this,LauncherActivity.class)
+                    .putExtra(LauncherActivity.EXTRA_FORCE_LAUNCHER,true)
+                    .putExtra(CloudLifecycle.AFTER,true)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                startActivity(launcher);
+                runOnUiThread(this::finish);
+                return;
+            } catch (RuntimeException e) { Diagnostics.trail(this,"Could not return to launcher"); }
+        }
+        runOnUiThread(this::finishAndRemoveTask);
     }
 
     /**
