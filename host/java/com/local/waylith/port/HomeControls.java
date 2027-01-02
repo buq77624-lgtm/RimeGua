@@ -109,6 +109,14 @@ final class HomeControls {
         divider(card);
     }
 
+    void addCloud(LinearLayout card, View.OnClickListener download, View.OnClickListener upload) {
+        LinearLayout actions = LauncherUi.row(context);
+        actions.addView(LauncherUi.tintedButton(context, pal, "下载", download));
+        actions.addView(LauncherUi.hGap(context, 8));
+        actions.addView(LauncherUi.tintedButton(context, pal, "上传", upload));
+        card.addView(LauncherUi.settingRow(context, pal, "手动同步", "传输前请核对存档时间", actions));
+    }
+
     void addWorkshop(LinearLayout card, int updates, boolean running, String account, View.OnClickListener open) {
         String summary;
         if (updates > 0) summary = "发现 " + updates + " 个已装工坊模组有更新，点击前往一键更新";

@@ -272,7 +272,36 @@ namespace PortWorkshop
 		private static string lastQrUrl = "";
 		private static int cachedQrSize;
 		private static string cachedQrBits = "";
-		private static string lastWrittenJson = "";
+		// Only the host pump publishes state. Compare the UTF-8 payload before adding its
+		// heartbeat timestamp. Keep the previous buffer intact until the rename succeeds.
+		private static System.Buffers.ArrayBufferWriter<byte> nextState = new();
+		private static System.Buffers.ArrayBufferWriter<byte> previousState = new();
+		private static int previousLength = -1;
+
+		private static Utf8JsonWriter BeginState()
+		{
+			nextState.Clear();
+			return new Utf8JsonWriter(nextState);
+		}
+
+		private static void PublishState(Utf8JsonWriter writer, bool force)
+		{
+			writer.Flush();
+			int length = nextState.WrittenCount;
+			if (!force && length == previousLength &&
+				nextState.WrittenSpan.SequenceEqual(previousState.WrittenSpan.Slice(0, length))) return;
+			writer.WriteNumber("updatedAt", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+			writer.WriteEndObject();
+			writer.Flush();
+			string tmp = stateFile + ".tmp";
+			File.WriteAllBytes(tmp, nextState.WrittenSpan);
+			File.Move(tmp, stateFile, true);
+			previousLength = length;
+			(nextState, previousState) = (previousState, nextState);
+			// Don't pin the buffers of a large collection after it leaves the queue.
+			if (nextState.Capacity > 262144 && length < nextState.Capacity / 4)
+				nextState = new System.Buffers.ArrayBufferWriter<byte>();
+		}
 
 		public static void MarkModsDirty()
 		{
@@ -661,7 +690,8 @@ namespace PortWorkshop
 			{
 				bool personal = personalMode;
 				SessionState st = personal ? Personal.State : Session.State;
-                if (personal && rememberOnSuccess && st == SessionState.Online) RememberMode(true);
+                if (personal && rememberOnSuccess && st == SessionState.Online)
+                    RememberMode(!Personal.SaveUnconfirmed);
 				string qrUrl = personal && st == SessionState.SignedOut ? (Personal.QrUrl ?? "") : "";
 				UpdateQrCache(qrUrl);
 
@@ -669,8 +699,7 @@ namespace PortWorkshop
 				var known = items.Select(it => it.Id).ToHashSet();
 				foreach (ulong waiting in queue.Waiting)
 					if (known.Add(waiting)) items.Add(new Item { Id = waiting, Title = waiting.ToString(), State = ItemState.Queued });
-				using var ms = new MemoryStream();
-				using (var w = new Utf8JsonWriter(ms))
+				using (var w = BeginState())
 				{
 					w.WriteStartObject();
 					w.WriteString("sessionState", st.ToString());
@@ -689,7 +718,6 @@ namespace PortWorkshop
 					w.WriteBoolean("cloudBusy", CloudCommands.Busy);
 					w.WriteString("status", Downloads.Status ?? "");
 					w.WriteBoolean("shuttingDown", shutdownRequested);
-					w.WriteNumber("updatedAt", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
 					w.WriteString("connectPhase", (personal ? Personal.ConnectPhase : Session.ConnectPhase) ?? "");
 					bool established = st != SessionState.Connecting && st != SessionState.Off;
                     w.WriteString("connectedHost", established ? (personal ? Personal.ConnectedHost : Session.ConnectedHost) ?? "" : "");
@@ -727,16 +755,8 @@ namespace PortWorkshop
 						w.WriteEndObject();
 					}
 					w.WriteEndArray();
-					w.WriteEndObject();
+					PublishState(w, force);
 				}
-
-				string json = Encoding.UTF8.GetString(ms.ToArray());
-				if (!force && json == lastWrittenJson) return;
-				lastWrittenJson = json;
-
-				string tmp = stateFile + ".tmp";
-				File.WriteAllText(tmp, json, new UTF8Encoding(false));
-				File.Move(tmp, stateFile, true);
 			}
 			catch (Exception e)
 			{

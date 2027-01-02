@@ -6,6 +6,11 @@ namespace PortMobile
 	// ASTC 4x4 need complete 16-byte blocks even at the tail of a mip chain.
 	internal static class AtlasSafety
 	{
+		internal static bool SkipReadback(bool known, bool autoCheck, bool forced, bool verified)
+		{
+			return known && !forced && (!autoCheck || verified);
+		}
+
 		internal static bool CanRead(int width, int height, int count, bool compressed)
 		{
 			if (width < 1 || height < 1 || count < 1 || count > 31) return false;

@@ -2989,15 +2989,9 @@ public final class LauncherActivity extends Activity
                 v -> { showFilesPane("tex"); },
                 v -> { showFilesPane("browse"); });
 
-        LinearLayout cloud = controls.panel(cardHeader("STEAM CLOUD", "云存档", null));
-        cloud.addView(LauncherUi.text(this, "按需选择一份存档，传输前核对大小和时间。", 12f, pal.secondary, false));
-        cloud.addView(LauncherUi.vGap(this,10));
-        LinearLayout cloudActions = LauncherUi.row(this);
-        cloudActions.addView(LauncherUi.tintedButton(this,pal,"从云端下载",v -> showCloudSaves(-1)),new LinearLayout.LayoutParams(0,-2,1));
-        cloudActions.addView(LauncherUi.hGap(this,8));
-        cloudActions.addView(LauncherUi.tintedButton(this,pal,"上传到云端",v -> showCloudSaves(1)),new LinearLayout.LayoutParams(0,-2,1));
-        cloud.addView(cloudActions);
-        cloud.addView(LauncherUi.neutralButton(this,pal,"全部存档与历史",v -> showCloudSaves()));
+        LinearLayout cloud = controls.panel(cardHeader("STEAM CLOUD", "云存档",
+            LauncherUi.neutralButton(this, pal, "全部存档 ›", v -> showCloudSaves())));
+        controls.addCloud(cloud, v -> showCloudSaves(-1), v -> showCloudSaves(1));
         View[] panels = {layoutDraft==null ? homeShortcuts(controls, poster) : poster, profile, right, leftCtrl, rightCtrl, workshop, appearance, companion, cloud};
         int gap = phone ? 10 : 14;
         board = new HomeEditor(this,pal,contentScroll,layout,panels,!isCompactWidth(),layoutDraft!=null,gap,
@@ -7614,7 +7608,6 @@ public final class LauncherActivity extends Activity
         final boolean texDimMode = LauncherBackend.isDimensityModeActive(this);
         final boolean texGuardLocked = isDimensityGuardLocked();
         final boolean texQcomLocked = isSnapdragonGuardLocked();
-        final String texQcomAstcReason = "骁龙原生 BC7，无需 ASTC";
         String gpuBannerText = detectGpuPipelineHint();
         if (texDimMode)
         {
@@ -7628,31 +7621,41 @@ public final class LauncherActivity extends Activity
         gpuCard.addView(gpuInfo);
         gpuCard.addView(LauncherUi.vGap(this, 4));
 
-        final boolean atlasCheckOn = !"0".equals(mob.get("atlasCheck"));
-        gpuCard.addView(guardRowIfLocked(LauncherUi.settingRow(this, pal,
-            "启动时检查图集",
-            "进主菜单核验图集，损坏时自动重建",
-            LauncherUi.appleSwitch(this, pal, atlasCheckOn, new Runnable()
-            {
-                @Override public void run()
+        if (texQcomLocked) {
+            gpuCard.addView(LauncherUi.settingRow(this, pal, "启动时检查图集",
+                "骁龙模式强制检查，发现损坏时自动重建",
+                LauncherUi.tag(this, "保护开启", (pal.accent & 0xffffff) | 0x18000000, pal.accent)));
+        } else {
+            final boolean atlasCheckOn = !"0".equals(mob.get("atlasCheck"));
+            gpuCard.addView(guardRowIfLocked(LauncherUi.settingRow(this, pal,
+                "启动时检查图集",
+                "进主菜单核验图集，损坏时自动重建",
+                LauncherUi.appleSwitch(this, pal, atlasCheckOn, new Runnable()
                 {
-                    boolean cur = !"0".equals(LauncherBackend.readKv(mobileFile).get("atlasCheck"));
-                    LauncherBackend.setKv(mobileFile, "atlasCheck", cur ? "0" : "1");
-                    renderActiveTab();
-                }
-            })), texGuardLocked || texQcomLocked, texQcomLocked, "保持图集自检防贴图错乱"));
+                    @Override public void run()
+                    {
+                        boolean cur = !"0".equals(LauncherBackend.readKv(mobileFile).get("atlasCheck"));
+                        LauncherBackend.setKv(mobileFile, "atlasCheck", cur ? "0" : "1");
+                        renderActiveTab();
+                    }
+                })), texGuardLocked, "保持图集自检防贴图错乱"));
+        }
         gpuCard.addView(LauncherUi.vGap(this, 4));
 
         String rawVerify = mob.containsKey("atlasVerify") ? mob.get("atlasVerify") : "auto";
-        String curVerify = ("0".equals(rawVerify) || "1".equals(rawVerify)) ? rawVerify : "auto";
+        boolean offerReuse = texHw.adrenoModel == 830;
+        String curVerify = ("0".equals(rawVerify) || "1".equals(rawVerify) ||
+                (offerReuse && "cache".equals(rawVerify))) ? rawVerify : "auto";
         final boolean lockVerifyOff = (texQcomLocked && texHw.isLegacyAdreno) || (texGuardLocked && texHw.isLegacyMali);
         gpuCard.addView(LauncherUi.settingRow(this, pal,
             "图集分块校验",
-            lockVerifyOff ? "Adreno 6xx/7xx 与老 Mali 禁关防缺块" : "排查贴图黑块或错乱时可强制开启",
+            offerReuse ? "仅 5041 可复用 BC7 校验结果。出现雪花纹请选开启。" :
+                lockVerifyOff ? "Adreno 6xx/7xx 与老 Mali 禁关防缺块" : "排查贴图黑块或错乱时可强制开启",
             LauncherUi.textureSegments(this, pal,
-                new String[] { "自动", "关闭", "开启" },
-                new String[] { "auto", "0", "1" },
-                curVerify, stackTexture, new boolean[] { false, lockVerifyOff, false }, new LauncherUi.SegmentListener()
+                offerReuse ? new String[] { "自动", "复用", "关闭", "开启" } : new String[] { "自动", "关闭", "开启" },
+                offerReuse ? new String[] { "auto", "cache", "0", "1" } : new String[] { "auto", "0", "1" },
+                curVerify, stackTexture, offerReuse ? new boolean[] { false, false, lockVerifyOff, false }
+                        : new boolean[] { false, lockVerifyOff, false }, new LauncherUi.SegmentListener()
             {
                 @Override public void onSelect(String v)
                 {
@@ -7719,61 +7722,67 @@ public final class LauncherActivity extends Activity
             })));
         gpuCard.addView(LauncherUi.vGap(this, 4));
 
-        boolean astcOn = !"0".equals(mob.get("astc"));
-        gpuCard.addView(guardRowIfLocked(LauncherUi.settingRow(this, pal,
-            "ASTC 硬件压缩",
-            "仅天玑/Mali 生效，骁龙原生用 BC7",
-            LauncherUi.appleSwitch(this, pal, astcOn, new Runnable()
-            {
-                @Override public void run()
+        if (texQcomLocked) {
+            gpuCard.addView(LauncherUi.settingRow(this, pal, "贴图压缩",
+                "优先使用原生 BC7，驱动不支持时自动回退",
+                LauncherUi.tag(this, "自动", (pal.secondary & 0xffffff) | 0x18000000, pal.secondary)));
+        } else {
+            boolean astcOn = !"0".equals(mob.get("astc"));
+            gpuCard.addView(guardRowIfLocked(LauncherUi.settingRow(this, pal,
+                "ASTC 硬件压缩",
+                "仅天玑/Mali 生效，骁龙原生用 BC7",
+                LauncherUi.appleSwitch(this, pal, astcOn, new Runnable()
                 {
-                    boolean cur = !"0".equals(LauncherBackend.readKv(mobileFile).get("astc"));
-                    LauncherBackend.setKv(mobileFile, "astc", cur ? "0" : "1");
-                    renderActiveTab();
-                }
-            })), texGuardLocked || texQcomLocked, texQcomLocked,
-            texQcomLocked ? texQcomAstcReason : "Mali 关 ASTC 显存暴涨 4 倍"));
-        gpuCard.addView(LauncherUi.vGap(this, 4));
-
-        String rawFileAq = mob.containsKey("astcQuality") ? mob.get("astcQuality") : "10";
-        String curQual = AdvancedOptions.astcQualityValue(rawFileAq);
-        gpuCard.addView(guardRowIfLocked(LauncherUi.settingRow(this, pal,
-            "ASTC 编码画质",
-            "仅天玑/Mali 生效（推荐 10，老 Mali 选 0）",
-            LauncherUi.textureSegments(this, pal,
-                AdvancedOptions.ASTC_QUALITY.labels(), AdvancedOptions.ASTC_QUALITY.values(),
-                curQual, stackTexture, !texQcomLocked ? new boolean[] { false, false, false, texGuardLocked } : null, new LauncherUi.SegmentListener()
-            {
-                @Override public void onSelect(String v)
-                {
-                    if (texGuardLocked && "98".equals(v))
+                    @Override public void run()
                     {
-                        showDimensityGuardBlockedToast("98 档极慢易退回 4 倍 RGBA");
+                        boolean cur = !"0".equals(LauncherBackend.readKv(mobileFile).get("astc"));
+                        LauncherBackend.setKv(mobileFile, "astc", cur ? "0" : "1");
                         renderActiveTab();
-                        return;
                     }
-                    LauncherBackend.setKv(mobileFile, "astcQuality", v);
-                    renderActiveTab();
-                }
-            })), texQcomLocked, true, texQcomAstcReason));
-        gpuCard.addView(LauncherUi.vGap(this, 4));
+                })), texGuardLocked,
+                "Mali 关 ASTC 显存暴涨 4 倍"));
+            gpuCard.addView(LauncherUi.vGap(this, 4));
 
-        String rawFileMb = mob.containsKey("astcCacheMB") ? mob.get("astcCacheMB") : "auto";
-        String curMb = AdvancedOptions.ASTC_CACHE.valueOr(rawFileMb, "auto");
-        gpuCard.addView(guardRowIfLocked(LauncherUi.settingRow(this, pal,
-            "ASTC 磁盘缓存上限",
-            "仅天玑/Mali 生效，自动分配 3G~8G",
-            LauncherUi.textureSegments(this, pal,
-                AdvancedOptions.ASTC_CACHE.labels(), AdvancedOptions.ASTC_CACHE.values(),
-                curMb, stackTexture, new LauncherUi.SegmentListener()
-            {
-                @Override public void onSelect(String v)
+            String rawFileAq = mob.containsKey("astcQuality") ? mob.get("astcQuality") : "10";
+            String curQual = AdvancedOptions.astcQualityValue(rawFileAq);
+            gpuCard.addView(LauncherUi.settingRow(this, pal,
+                "ASTC 编码画质",
+                "仅天玑/Mali 生效（推荐 10，老 Mali 选 0）",
+                LauncherUi.textureSegments(this, pal,
+                    AdvancedOptions.ASTC_QUALITY.labels(), AdvancedOptions.ASTC_QUALITY.values(),
+                    curQual, stackTexture, new boolean[] { false, false, false, texGuardLocked }, new LauncherUi.SegmentListener()
                 {
-                    if ("auto".equals(v)) LauncherBackend.removeKv(mobileFile, "astcCacheMB");
-                    else LauncherBackend.setKv(mobileFile, "astcCacheMB", v);
-                    renderActiveTab();
-                }
-            })), texQcomLocked, true, texQcomAstcReason));
+                    @Override public void onSelect(String v)
+                    {
+                        if (texGuardLocked && "98".equals(v))
+                        {
+                            showDimensityGuardBlockedToast("98 档极慢易退回 4 倍 RGBA");
+                            renderActiveTab();
+                            return;
+                        }
+                        LauncherBackend.setKv(mobileFile, "astcQuality", v);
+                        renderActiveTab();
+                    }
+                })));
+            gpuCard.addView(LauncherUi.vGap(this, 4));
+
+            String rawFileMb = mob.containsKey("astcCacheMB") ? mob.get("astcCacheMB") : "auto";
+            String curMb = AdvancedOptions.ASTC_CACHE.valueOr(rawFileMb, "auto");
+            gpuCard.addView(LauncherUi.settingRow(this, pal,
+                "ASTC 磁盘缓存上限",
+                "仅天玑/Mali 生效，自动分配 3G~8G",
+                LauncherUi.textureSegments(this, pal,
+                    AdvancedOptions.ASTC_CACHE.labels(), AdvancedOptions.ASTC_CACHE.values(),
+                    curMb, stackTexture, new LauncherUi.SegmentListener()
+                {
+                    @Override public void onSelect(String v)
+                    {
+                        if ("auto".equals(v)) LauncherBackend.removeKv(mobileFile, "astcCacheMB");
+                        else LauncherBackend.setKv(mobileFile, "astcCacheMB", v);
+                        renderActiveTab();
+                    }
+                })));
+        }
         gpuCard.addView(LauncherUi.vGap(this, 4));
 
         gpuCard.addView(LauncherUi.settingRow(this, pal, "清空已生成贴图与图集缓存",

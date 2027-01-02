@@ -59,7 +59,7 @@ namespace PortMobile
 				{
 					string setting = Settings.Get("atlasVerify", "auto");
 					bool on = setting == "1";
-					if (setting == "auto")
+					if (setting == "auto" || setting == "cache")
 					{
 						try
 						{
@@ -71,6 +71,7 @@ namespace PortMobile
 							bool oldMali = System.Text.RegularExpressions.Regex.IsMatch(gpu, @"Mali[-_\s]*G(51|52|57|68|71|72|76|77|78)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 							on = oldAdreno || oldMali;
 							verifyBoot = m.Success && m.Groups[1].Value == "830" && RimWorld.VersionControl.CurrentBuild == 5041;
+							reuseBoot = verifyBoot && setting == "cache";
 						}
 						catch (Exception)
 						{
@@ -83,7 +84,8 @@ namespace PortMobile
 		}
 
 		private static bool? verify;
-		// For 5041 on Adreno 830, check at startup only. No readbacks on subsequent save loads.
+		// Cross-launch BC7 reuse is opt-in. Automatic mode verifies the current upload every boot.
+		private static bool reuseBoot;
 		private static bool verifyBoot;
 		[ThreadStatic] private static byte[] astcScratch;
 		private static readonly object diagLock = new object();
@@ -247,7 +249,9 @@ namespace PortMobile
 					BreakForTest(atlases, test);
 				}
 				var stopwatch = Stopwatch.StartNew();
-				bool comparePages = Verify || (verifyBoot && why == "start");
+				bool forced = Verify;
+				bool autoCheck = verifyBoot && why == "start";
+				bool comparePages = forced || autoCheck;
 				bool afterLoad = why == "after the game loaded";
 				int rejected = 0;
 				int pages = 0, skipped = 0, repaired = 0, compared = 0, reuploaded = 0;
@@ -266,10 +270,22 @@ namespace PortMobile
 						{
 							string key = atlas.CacheKey(mask);
 							string id = key == null ? null : Hash(key + " " + page.CoreTexture.GpuResource.Format + " " + page.CoreTexture.GpuResource.MipCount);
+							bool known = (atlas.AdoptedFromCache || afterLoad) && id != null && checkedKeys.Contains(id);
+							// Auto mode may reuse a successful byte comparison. A newly baked page
+							// or explicit atlasVerify=1 must never be skipped by this fast path.
+							string verifiedId = reuseBoot && id != null ? "bc7-opt1:" + id : null;
+							bool verified = verifiedId != null && checkedKeys.Contains(verifiedId);
+							if (AtlasSafety.SkipReadback(known, autoCheck, forced, verified))
+							{
+								skipped++;
+								continue;
+							}
+							bool matched = false;
 							byte[][] inspected = null;
 							if (comparePages && key != null)
 							{
 								Comparison result = Compare(page, key, out inspected);
+								matched = result == Comparison.Match;
 								if (result == Comparison.Rejected) { rejected++; continue; }
 								if (result != Comparison.Unavailable)
 								{
@@ -277,18 +293,14 @@ namespace PortMobile
 									if (result == Comparison.Replaced) reuploaded++;
 								}
 							}
-							if ((atlas.AdoptedFromCache || afterLoad) && id != null && checkedKeys.Contains(id))
+							if (known) skipped++;
+							else
 							{
-								skipped++;
-								continue;
+								pages++;
+								if (!Check(page, key, atlas, mask, ref repaired, inspected)) { rejected++; continue; }
+								if (id != null && checkedKeys.Add(id)) added.Add(id);
 							}
-							pages++;
-							bool whole = Check(page, key, atlas, mask, ref repaired, inspected);
-							if (!whole) rejected++;
-							else if (id != null && checkedKeys.Add(id))
-							{
-								added.Add(id);
-							}
+							if (matched && inspected != null && verifiedId != null && checkedKeys.Add(verifiedId)) added.Add(verifiedId);
 						}
 						catch (Exception e) when (e is not OutOfMemoryException)
 						{

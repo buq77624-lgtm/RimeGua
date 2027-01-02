@@ -53,11 +53,10 @@ final class CloudSavesDialog {
                 new LinearLayout.LayoutParams(0, -2, 1f));
     }
 
-    private void controls(boolean login, boolean verified) {
+    private void controls(boolean login) {
         LinearLayout row = LauncherUi.row(activity);
         if (login) button(row, "前往工坊账号", () -> { dialog.dismiss(); activity.showWsPane("account"); });
         else button(row, "刷新清单", () -> request("cloud_list", "", -1, ""));
-        if (verified) button(row, "官方网页", () -> { dialog.dismiss(); web.run(); });
         body.addView(row);
         body.addView(LauncherUi.vGap(activity, 12));
     }
@@ -92,18 +91,15 @@ final class CloudSavesDialog {
                 if (!notice.isEmpty()) line(notice, palette.green, true);
                 if (reply.has("error") || reply.optJSONArray("rows") == null) {
                     line(reply.optString("error", "未收到有效结果，请刷新并核对存档"), palette.orange, false);
-                    controls(reply.optBoolean("login") || reply.optBoolean("denied"), false);
+                    controls(reply.optBoolean("login") || reply.optBoolean("denied"));
                     return;
                 }
                 JSONArray rows = reply.optJSONArray("rows");
                 line(reply.optString("account", "Steam") + " · " + rows.length() + " 个存档", palette.label, true);
-                line("已验证 RimWorld 所有权。请先退出其他设备上的游戏，等待 Steam 完成同步。", palette.secondary, false);
+                line("请先退出其他设备上的游戏，等待 Steam 完成同步。", palette.secondary, false);
                 LinearLayout options = LauncherUi.row(activity);
-                if (direction != 0) button(options, "全部存档", () -> {
-                    direction = 0;
-                    request("cloud_list", "", -1, "");
-                });
-                button(options, "同步历史", () -> {
+                button(options, "刷新", () -> request("cloud_list", "", -1, ""));
+                button(options, "历史", () -> {
                     JSONArray entries = reply.optJSONArray("history");
                     StringBuilder lines = new StringBuilder();
                     if (entries != null) for (int k = 0; k < entries.length(); k++)
@@ -111,23 +107,40 @@ final class CloudSavesDialog {
                     LauncherUi.showAppleDialog(activity, "最近 30 条同步记录",
                         lines.length() == 0 ? "暂无记录" : lines.toString().trim(), null, "完成", false, null, null, null);
                 });
+                button(options, "网页版", () -> { dialog.dismiss(); web.run(); });
                 body.addView(options);
-                body.addView(LauncherUi.vGap(activity, 8));
-                controls(false,true);
-                if (rows.length() == 0) line("本地和云端均未发现存档", palette.secondary, false);
-                else {
-                    JSONArray visible = new JSONArray();
-                    for(int i=0;i<rows.length();i++) {
-                        JSONObject row = rows.optJSONObject(i);
-                        if (row != null && (direction == 0 || (!row.optBoolean("same") &&
-                                row.optString("restore").isEmpty() && row.optLong(direction > 0 ? "local" : "remote") > 0)))
-                            visible.put(row);
-                    }
-                    if (visible.length()==0) line(direction>0 ? "没有待上传的存档" : "没有待下载的存档",palette.secondary,false);
-                    else append(reply, visible, 0);
-                }
+                body.addView(LauncherUi.vGap(activity, 12));
+                LinearLayout list = new LinearLayout(activity);
+                list.setOrientation(LinearLayout.VERTICAL);
+                body.addView(list);
+                render(list, reply, rows);
             });
         }, "RimeGuaCloud").start();
+    }
+
+    private void render(LinearLayout list, JSONObject reply, JSONArray rows) {
+        list.removeAllViews();
+        list.addView(LauncherUi.segmentedControl(activity, palette,
+            new String[]{"全部", "可下载", "可上传"}, new String[]{"0", "-1", "1"},
+            String.valueOf(direction), true, value -> {
+                int next = Integer.parseInt(value);
+                if (direction == next) return;
+                direction = next;
+                render(list, reply, rows);
+            }));
+        list.addView(LauncherUi.vGap(activity, 12));
+        JSONArray visible = new JSONArray();
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row != null && (direction == 0 || (!row.optBoolean("same") &&
+                    row.optString("restore").isEmpty() && row.optLong(direction > 0 ? "local" : "remote") > 0)))
+                visible.put(row);
+        }
+        if (visible.length() == 0) {
+            String empty = direction == 0 ? "本地和云端均未发现存档" :
+                direction > 0 ? "没有待上传的存档" : "没有待下载的存档";
+            list.addView(LauncherUi.text(activity, empty, 13f, palette.secondary, false));
+        } else append(list, reply, visible, 0);
     }
 
     private String describe(JSONObject row, String side) {
@@ -136,7 +149,7 @@ final class CloudSavesDialog {
                 + (time > 0 ? " · " + date.format(new Date(time * 1000L)) : "");
     }
 
-    private void append(JSONObject manifest, JSONArray rows, int start) {
+    private void append(LinearLayout list, JSONObject manifest, JSONArray rows, int start) {
         int end = Math.min(start + 16, rows.length());
         for (int i = start; i < end; i++) {
             JSONObject row = rows.optJSONObject(i);
@@ -144,27 +157,35 @@ final class CloudSavesDialog {
             boolean local = row.optLong("local") > 0, remote = row.optLong("remote") > 0;
             boolean same = row.optBoolean("same");
             String status = same ? "内容一致" : local && remote ? "内容不同" : local ? "仅本地" : "仅云端";
-            line(row.optString("name"), palette.label, true);
-            line(status, same ? palette.green : local && remote ? palette.orange : palette.accent, false);
+            LinearLayout card = LauncherUi.glassCard(activity, palette, 12, 10);
+            list.addView(card);
+            card.addView(LauncherUi.text(activity, row.optString("name"), 14f, palette.label, true));
+            card.addView(LauncherUi.vGap(activity, 6));
+            int color = same ? palette.green : local && remote ? palette.orange : palette.accent;
+            card.addView(LauncherUi.tag(activity, status, (color & 0xffffff) | 0x18000000, color),
+                new LinearLayout.LayoutParams(-2, -2));
+            card.addView(LauncherUi.vGap(activity, 6));
             String details = "本地  " + describe(row, "local") + "\n云端  " + describe(row, "remote");
-            line(details, palette.secondary, false);
+            card.addView(LauncherUi.text(activity, details, 12.5f, palette.secondary, false));
             String restore = row.optString("restore");
             if (!restore.isEmpty()) {
-                body.addView(LauncherUi.neutralButton(activity, palette, "恢复原存档", v ->
+                card.addView(LauncherUi.vGap(activity, 8));
+                card.addView(LauncherUi.neutralButton(activity, palette, "恢复原存档", v ->
                     LauncherUi.showAppleDialog(activity, "恢复到手机", "将此备份恢复为「" + restore + "」。现有本地版本会先备份，云端不变。",
                         null, "恢复", false, () -> request("cloud_restore",manifest.optString("ticket"),row.optInt("index",-1),""), "取消", null)));
             } else if (!same) {
                 LinearLayout actions = LauncherUi.row(activity);
                 if (remote && direction <= 0) button(actions, "下载到本地", () -> confirm(manifest, row, details, false, local));
                 if (local && direction >= 0) button(actions, "上传到云端", () -> confirm(manifest, row, details, true, remote));
-                body.addView(actions);
+                card.addView(LauncherUi.vGap(activity, 8));
+                card.addView(actions);
             }
-            body.addView(LauncherUi.vGap(activity, 16));
+            list.addView(LauncherUi.vGap(activity, 16));
         }
         if (end < rows.length()) {
-            body.addView(LauncherUi.neutralButton(activity, palette, "显示更多", v -> {
-                body.removeView(v);
-                append(manifest, rows, end);
+            list.addView(LauncherUi.neutralButton(activity, palette, "显示更多", v -> {
+                list.removeView(v);
+                append(list, manifest, rows, end);
             }));
         }
     }

@@ -65,16 +65,25 @@ final class SteamVault implements AutoCloseable {
         return cipher.doFinal(file, 12, file.length - 12);
     }
 
+    private static void verify(Path file, SecretKey key, byte[] expected) throws Exception {
+        byte[] verified = open(key, Files.readAllBytes(file));
+        try {
+            if (!Arrays.equals(expected, verified)) throw new IOException("Vault verification failed");
+        } finally {
+            Arrays.fill(verified, (byte)0);
+        }
+    }
+
     private void save(byte[] data) throws Exception {
         if (data.length == 0 || data.length > 16384) throw new IOException();
         SecretKey secret = key();
         Path pending = Files.createTempFile(dir.toPath(), "vault-", ".part");
         try {
             Files.write(pending, seal(secret, data));
-            if (!Arrays.equals(data, open(secret, Files.readAllBytes(pending)))) throw new IOException();
+            verify(pending, secret, data);
             Files.move(pending, encrypted.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            if (Arrays.equals(data, open(secret, Files.readAllBytes(encrypted.toPath()))))
-                Files.deleteIfExists(legacy.toPath());
+            verify(encrypted.toPath(), secret, data);
+            Files.deleteIfExists(legacy.toPath());
         } finally { Files.deleteIfExists(pending); }
     }
 

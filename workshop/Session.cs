@@ -458,12 +458,28 @@ namespace PortWorkshop
 			client = created;
 
 			var callbacks = new CallbackManager(created);
+#if HEADLESS_WORKSHOP
+            // Owned by this callback pump. A replacement client never inherits a pending read.
+            long retryAt = 0, retryEpochAtRead = 0;
+#endif
 			user = created.GetHandler<SteamUser>();
 			apps = created.GetHandler<SteamApps>();
 			content = created.GetHandler<SteamContent>();
 			publishedFiles = created.GetHandler<SteamUnifiedMessages>().CreateService<PublishedFile>();
 			cdn = new Client(created);
-			callbacks.Subscribe<SteamClient.ConnectedCallback>(cb => { if (ReferenceEquals(client,created)) OnConnected(cb); });
+			callbacks.Subscribe<SteamClient.ConnectedCallback>(cb => {
+                if (!ReferenceEquals(client,created)) return;
+#if HEADLESS_WORKSHOP
+                if (connected) return;
+                retryAt = 0;
+                retryEpochAtRead = Interlocked.Read(ref authOpSeq);
+#endif
+                OnConnected(cb);
+#if HEADLESS_WORKSHOP
+                if (!Guest && RestorePersonal(created,retryEpochAtRead,true))
+                    retryAt = Environment.TickCount64 + 350;
+#endif
+            });
 			callbacks.Subscribe<SteamClient.DisconnectedCallback>(cb => { if (ReferenceEquals(client,created)) OnDisconnected(cb); });
 			callbacks.Subscribe<SteamUser.LoggedOnCallback>(cb => { if (ReferenceEquals(client,created)) OnLoggedOn(cb); });
 			callbacks.Subscribe<SteamUser.LoggedOffCallback>(cb => { if (ReferenceEquals(client,created)) OnLoggedOff(cb); });
@@ -474,6 +490,13 @@ namespace PortWorkshop
 					try
 					{
 						callbacks.RunWaitCallbacks(TimeSpan.FromMilliseconds(200));
+#if HEADLESS_WORKSHOP
+                        if (retryAt != 0 && Environment.TickCount64 >= retryAt)
+                        {
+                            retryAt = 0;
+                            if (ReferenceEquals(client,created)) RestorePersonal(created,retryEpochAtRead,false);
+                        }
+#endif
 					}
 					catch (Exception e)
 					{
@@ -854,32 +877,22 @@ namespace PortWorkshop
 				user.LogOnAnonymous();
 				return;
 			}
-#endif
-			if (TryReadLogin(out string account, out string token))
-			{
-				LogOn(account, token);
-			}
-#if !HEADLESS_WORKSHOP
-			else if (passwordAuthActive && State == SessionState.Authenticating)
-			{
-				ConnectPhase = "已连上 " + ConnectedHost + "，正在验证账号密码…";
-			}
-#endif
-			else
-			{
-				State = SessionState.SignedOut;
-#if HEADLESS_WORKSHOP
-				ConnectPhase = "请选择 App 验证或扫码登录";
 #else
-				ConnectPhase = "已连上 Steam，等待扫码或账密登录";
+            if (TryReadLogin(out string account, out string token))
+            {
+                LogOn(account, token);
+            }
+            else if (passwordAuthActive && State == SessionState.Authenticating)
+            {
+                ConnectPhase = "已连上 " + ConnectedHost + "，正在验证账号密码…";
+            }
+            else
+            {
+                State = SessionState.SignedOut;
+                ConnectPhase = "已连上 Steam，等待扫码或账密登录";
+                if (wanted) StartQr();
+            }
 #endif
-#if !HEADLESS_WORKSHOP
-				if (wanted)
-				{
-					StartQr();
-				}
-#endif
-			}
 		}
 
 		private static void OnDisconnected(SteamClient.DisconnectedCallback callback)
@@ -958,7 +971,11 @@ namespace PortWorkshop
 				wsConsecutiveFailures = 0;
 				cellId = PreferredCellId > 0 ? PreferredCellId : callback.CellID;
 				State = SessionState.Online;
-				Message = "";
+                Message = "";
+#if HEADLESS_WORKSHOP
+                if (!Guest && SaveUnconfirmed)
+                    Message = "已登录，但未确认本机记录已保存，下次可能需要重新验证。";
+#endif
 				if (client?.CurrentEndPoint != null) SaveBestCm(client.CurrentEndPoint, ConnectedPingMs);
 				ConnectPhase = "在线 · " + ConnectedHost + (ConnectedPingMs > 0 ? (" (" + ConnectedPingMs + "ms)") : "") + " · 区域 " + cellId;
 				Log("signed in (account " + client.SteamID.AccountID + ", cell " + cellId + ")");
@@ -1006,7 +1023,8 @@ namespace PortWorkshop
 #endif
 			Account = "";
 			State = SessionState.SignedOut;
-			Message = Texts.Say("Steam 没有接受登录（" + callback.Result + "），请重新登录。", "Steam did not accept the sign-in (" + callback.Result + "); please sign in again.");
+			Message = transient ? Texts.Say("Steam 暂时无法连接，请稍后重试。", "Steam is unavailable. Try again later.")
+                : Texts.Say("Steam 没有接受登录（" + callback.Result + "），请重新登录。", "Steam did not accept the sign-in (" + callback.Result + "); please sign in again.");
 #if !HEADLESS_WORKSHOP
 			StartQr();
 #endif
@@ -1437,10 +1455,41 @@ namespace PortWorkshop
 			State = SessionState.SignedOut;
 			Message = "Steam 限流，请在冷却结束后重试（最长 30 分钟）";
 		}
-		private static bool TryReadLogin(out string account, out string token)
-		{
-			account = token = null;
-			if (Guest || !wanted) return false;
+        private static volatile bool saveUnconfirmed;
+        internal static bool SaveUnconfirmed => saveUnconfirmed;
+
+        // True requests one delayed local read, never a second Steam login.
+        private static bool RestorePersonal(SteamClient owner, long epoch, bool first)
+        {
+            bool Current() => !Guest && wanted && connected && !endAsked && !switchRequested
+                && ReferenceEquals(client,owner) && epoch == Interlocked.Read(ref authOpSeq)
+                && State == SessionState.Connecting;
+            if (!Current()) return false;
+            bool valid = TryReadLogin(out string account, out string token);
+            if (!Current()) return false;
+            if (valid)
+            {
+                LogOn(account,token);
+                return false;
+            }
+            bool saved = File.Exists(Path.Combine(PrivateDir,"account.gcm"))
+                || File.Exists(Path.Combine(PrivateDir,"login"));
+            if (first && saved && !SaveUnconfirmed)
+            {
+                ConnectPhase = "正在重新读取本机登录记录…";
+                return true;
+            }
+            ConnectPhase = "请选择 App 验证或扫码登录";
+            Message = SaveUnconfirmed ? "上次登录记录未确认保存，请重新验证。"
+                : saved ? "暂时无法读取本机登录记录，已保留原记录。可稍后重连。" : "";
+            State = SessionState.SignedOut;
+            return false;
+        }
+
+        private static bool TryReadLogin(out string account, out string token)
+        {
+            account = token = null;
+            if (Guest || !wanted || SaveUnconfirmed) return false;
 			string[] values = SteamAccess.Vault(PrivateDir, 1, "").Replace("\r","").Split('\n');
 			if (values.Length < 2 || values[0].Length == 0 || values[1].Length == 0) return false;
 			account = values[0]; token = values[1];
@@ -1449,7 +1498,11 @@ namespace PortWorkshop
 		private static void WriteLogin(string account, string token)
 		{
 			lock (vaultGate)
-				if (!Guest && wanted) SteamAccess.Vault(PrivateDir, 2, account + "\n" + token);
+                if (!Guest && wanted)
+                {
+                    // SteamVault acknowledges only after verifying and replacing the encrypted file.
+                    saveUnconfirmed = SteamAccess.Vault(PrivateDir, 2, account + "\n" + token) != "\u0001";
+                }
 		}
 		private static void DeleteLogin()
 		{
@@ -1460,7 +1513,11 @@ namespace PortWorkshop
 		internal static bool ForgetLogin()
 		{
 			lock (vaultGate)
-				return !Guest && SteamAccess.Vault(PrivateDir, 3, "") == "\u0001";
+            {
+                if (Guest || SteamAccess.Vault(PrivateDir, 3, "") != "\u0001") return false;
+                saveUnconfirmed = false;
+                return true;
+            }
 		}
 #else
 		private static bool TryReadLogin(out string account, out string token)
