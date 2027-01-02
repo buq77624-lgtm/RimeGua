@@ -2569,16 +2569,29 @@ public final class LauncherActivity extends Activity
                     toast("暂无更新 · 本机 " + local + " · 公开版 " + release.tag);
                     return;
                 }
-                String title = release == null ? "暂时无法检查更新" : "发现新版 " + release.tag;
-                String body = release == null ? "请稍后再试，或前往 GitHub 查看正式版。"
-                        : "当前版本 " + local + "\n\n" + release.notes;
-                LauncherUi.showAppleDialog(this, title, body, null, "查看发布页", false, () -> {
-                    String url = LauncherRelease.PAGE + (release == null ? "" : "/tag/" + release.tag);
-                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
-                    catch (RuntimeException e) { toast("请检查默认浏览器"); }
-                }, "关闭", null);
+                if (release == null) {
+                    LauncherUi.showAppleDialog(this, "暂时无法检查更新",
+                        "请检查网络连接，或前往 GitHub 查看正式版。", null,
+                        "查看发布页", false, () -> openReleasePage(LauncherRelease.PAGE), "关闭", null);
+                    return;
+                }
+                String page = LauncherRelease.PAGE + "/tag/" + release.tag;
+                boolean download = release.apkUrl != null;
+                String body = "本机 " + local;
+                if (download) body += "  ·  APK " + LauncherBackend.formatBytes(release.apkBytes);
+                if (!release.notes.isEmpty()) body += "\n\n" + release.notes;
+                View details = download ? LauncherUi.neutralButton(this, pal, "查看发布页",
+                    v -> openReleasePage(page)) : null;
+                LauncherUi.showAppleDialog(this, "发现新版 " + release.tag, body, details,
+                    download ? "浏览器下载 APK" : "查看发布页", false,
+                    () -> openReleasePage(download ? release.apkUrl : page), "关闭", null);
             });
         }, "launcher-release").start();
+    }
+
+    private void openReleasePage(String url) {
+        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
+        catch (RuntimeException e) { toast("请检查默认浏览器"); }
     }
 
     private void showOpenSourceDialog()
