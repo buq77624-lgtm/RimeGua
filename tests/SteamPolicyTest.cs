@@ -24,11 +24,36 @@ internal static class SteamPolicyTest
             Check(!CloudEndpoint.TryCreate(true,host,"/file",out _));
         foreach (var path in new[] { "//example.org", "/file#frag", "/file\r\n" })
             Check(!CloudEndpoint.TryCreate(true,"cdn.steamcontent.com",path,out _));
+        Check(CmRoutes.CacheFile("data",true,"wifi") != CmRoutes.CacheFile("data",false,"wifi"));
+        Check(CmRoutes.CacheFile("data",true,"wifi") != CmRoutes.CacheFile("data",true,"cellular"));
+        Check(CmRoutes.Bucket("vpn") == "vpn" && CmRoutes.Bucket("../user") == "other");
+        Check(CmRoutes.Eligible(true,"ws") && !CmRoutes.Eligible(false,"ws"));
+        Check(!CmRoutes.Eligible(true,"off") && CmRoutes.Eligible(false,"auto"));
+        for(int i=0; i<32; ++i)
+            Check(CmRoutes.CanRetryNow((i&1)!=0,(i&2)!=0,(i&4)!=0,(i&8)!=0,(i&16)!=0?"offline":"wifi") == (i==5));
+        var hosts = new[] { ("cmp1-tyo3.example",27019), ("cmp2-tyo3.example",443),
+            ("cmp1-hkg1.example",443), ("cmp2-hkg1.example",443) };
+        var ranked = new System.Collections.Generic.List<(string,int)>(CmRoutes.Diverse(hosts, pair => pair));
+        Check(ranked.Count == 4 && ranked[0] == hosts[1] && ranked[1] == hosts[2]);
+        int calls=0;
+        Task<int> Run() => Task.FromResult(++calls);
+        Check(CmRoutes.Share("wifi:host",Run).Result==1);
+        Check(CmRoutes.Share("wifi:host",Run).Result==1);
+        Check(CmRoutes.Share("cellular:host",Run).Result==2);
+        CmRoutes.Invalidate();
+        Check(CmRoutes.Share("wifi:host",Run).Result==3);
+        Check(CmRoutes.Probe("localhost",443,false,(h,p,t,c) => Task.FromResult(15)).Result==15);
         var stalled = new TaskCompletionSource<int>();
         int Pick(Task<int>[] probes,int failures) => CmSelection.Pick(probes,
             (i,ms) => CmSelection.Score(ms,i==0,false,failures,true))
             .WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
         var pair = new[] { Task.FromResult(90),Task.FromResult(65) };
+        var lateWs = new TaskCompletionSource<int>();
+        Task.Delay(260).ContinueWith(_=>lateWs.TrySetResult(360));
+        int actual = CmSelection.Pick(new[]{lateWs.Task, Task.FromResult(40)},
+            (i,ms)=>CmSelection.Score(ms,i==0,false,0,true),i=>i==1)
+            .WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
+        Check(actual==0);
         Check(Pick(pair,0)==0 && Pick(pair,1)==1);
         Check(Pick(new[]{Task.FromResult(450),Task.FromResult(30)},0)==1);
         Check(Pick(new[]{stalled.Task,Task.FromResult(45)},0)==1);

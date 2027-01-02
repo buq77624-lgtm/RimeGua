@@ -41,7 +41,7 @@ public final class WorkshopConnectionTest {
         snap.connectedHost = "";
         check(new WorkshopConnection(true, snap, true, "ws").nodes.equals("状态：phase\nCDN 分发：Node-B"));
         check(WorkshopConnection.configuration(true, "ws", 140, 4, "").equals(
-                "加速：开 · 策略：仅 WS-443 · 区域：上海 · 4 并发\n网络：直连"));
+                "加速：开 · 策略：仅 WebSocket · 区域：上海 · 4 并发\n网络：直连"));
         check(!WorkshopConnection.configuration(false, "off", 0, 8, "unused").contains("unused"));
         System.out.println("PASS service flags, stale CM/CDN, 160 ms boundary and direct network display");
     }

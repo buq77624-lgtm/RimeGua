@@ -6232,7 +6232,7 @@ public final class LauncherActivity extends Activity
     /** The one switch the Steam page shows: on = connect with the strategy below, off = direct, nothing else applied. */
     private boolean getWsAccelPref()
     {
-        return getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("ws_accel", false);
+        return getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("ws_accel", true);
     }
 
     String getEffectiveWorkshopProxy()
@@ -6822,7 +6822,7 @@ public final class LauncherActivity extends Activity
         {
             String phaseTxt = !snap.connectPhase.isEmpty() ? snap.connectPhase : ("LoggingOn".equals(st)
                 ? ("正在使用已保存凭据登录 " + snap.account + "…")
-                : (getWsAccelPref() ? "正在竞速测速并连接最优 Steam WS-443 节点…" : "正在连接 Steam（未启用加速，不做节点测速）…"));
+                : (getWsAccelPref() ? "正在检查 Steam 登录线路…" : "正在连接 Steam（未启用加速，不做节点测速）…"));
             authBody.addView(LauncherUi.text(this, phaseTxt, 13f, pal.label, true));
             authBody.addView(LauncherUi.vGap(this, 10));
             LinearLayout cr = LauncherUi.row(this);
@@ -7263,10 +7263,10 @@ public final class LauncherActivity extends Activity
         optionsBox.setVisibility(selAccel[0] ? View.VISIBLE : View.GONE);
         accelHint.setVisibility(selAccel[0] ? View.GONE : View.VISIBLE);
 
-        optionsBox.addView(LauncherUi.text(this, "1. 连接协议策略（推荐国内优先 WS-443 端口）", 12.5f, pal.label, true));
+        optionsBox.addView(LauncherUi.text(this, "1. 连接协议（推荐自动选线）", 12.5f, pal.label, true));
         optionsBox.addView(LauncherUi.vGap(this, 6));
         optionsBox.addView(WorkshopViews.choices(this, pal,
-            new String[] { "WS-443 优先", "仅 WS-443", "WS + TCP" },
+            new String[] { "自动选线", "仅 WebSocket", "WS + TCP" },
             new String[] { "auto", "ws", "all" },
             selMode, null
         ));

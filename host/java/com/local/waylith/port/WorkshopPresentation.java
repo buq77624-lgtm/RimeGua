@@ -63,9 +63,9 @@ final class WorkshopPresentation {
     static String networkLabel(String mode)
     {
         if ("off".equals(mode)) return "直连（不加速）";
-        if ("ws".equals(mode)) return "仅 WS-443";
+        if ("ws".equals(mode)) return "仅 WebSocket";
         if ("all".equals(mode)) return "WS + TCP";
-        return "WS-443 优先";
+        return "自动选线";
     }
 
     static String cellLabel(int cellId)
