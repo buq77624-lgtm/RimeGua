@@ -49,6 +49,7 @@ public final class WorkshopService extends Service
         }
 
         final File ext = getExternalFilesDir(null);
+        observeNetwork();
         monitorProgress(new File(LauncherBackend.workshopPrivateDir(this), "state.json"));
         final String libdir = getApplicationInfo().nativeLibraryDir;
         final String tmp = new File(getFilesDir(), "tmp").getPath();
@@ -190,9 +191,59 @@ public final class WorkshopService extends Service
         monitor.start();
     }
 
+    private android.net.ConnectivityManager connectivity;
+    private android.net.ConnectivityManager.NetworkCallback callback;
+    private android.net.Network activeNetwork;
+    private String lastTransport = "";
+
+    // Persist only a coarse transport label in private IPC. No addresses, Wi-Fi names or account data.
+    private synchronized void publishNetwork(android.net.Network network, android.net.NetworkCapabilities caps) {
+        String transport = network == null ? "offline" : "other";
+        if (caps != null) {
+            if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) transport = "vpn";
+            else if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) transport = "wifi";
+            else if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) transport = "cellular";
+        }
+        if (transport.equals(lastTransport) && java.util.Objects.equals(activeNetwork, network)) return;
+        activeNetwork = network;
+        lastTransport = transport;
+        try {
+            File file = new File(LauncherBackend.workshopPrivateDir(this), "network.txt");
+            LauncherBackend.writeUtf8Atomic(file, transport + "|" + android.os.SystemClock.elapsedRealtimeNanos());
+        } catch (Exception ignored) { }
+    }
+
+    private void observeNetwork() {
+        try {
+            connectivity = getSystemService(android.net.ConnectivityManager.class);
+            android.net.Network current = connectivity.getActiveNetwork();
+            publishNetwork(current, current == null ? null : connectivity.getNetworkCapabilities(current));
+            callback = new android.net.ConnectivityManager.NetworkCallback() {
+                @Override public void onCapabilitiesChanged(android.net.Network network, android.net.NetworkCapabilities caps) {
+                    publishNetwork(network, caps);
+                }
+                @Override public void onLost(android.net.Network network) {
+                    synchronized (WorkshopService.this) {
+                        if (network.equals(activeNetwork)) publishNetwork(null, null);
+                    }
+                }
+            };
+            connectivity.registerDefaultNetworkCallback(callback);
+        } catch (Exception ignored) { publishNetworkFallback(); }
+    }
+
+    private void publishNetworkFallback() {
+        try {
+            LauncherBackend.writeUtf8Atomic(new File(LauncherBackend.workshopPrivateDir(this), "network.txt"), "other|0");
+        } catch (Exception ignored) { }
+    }
+
     @Override public void onDestroy()
     {
         monitorStopped = true;
+        if (callback != null) {
+            try { connectivity.unregisterNetworkCallback(callback); } catch (Exception ignored) { }
+        }
         SteamGuardBridge.stop();
         super.onDestroy();
     }

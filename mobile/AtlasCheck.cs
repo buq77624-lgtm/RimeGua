@@ -238,8 +238,8 @@ namespace PortMobile
 					return;
 				}
 				string root = Waylith.Runtime.WaylithRuntime.Current?.App.CacheDataPath;
-				// "2": pages noted whole before the tiles were checked as well are checked once more.
-				string list = string.IsNullOrEmpty(root) ? null : Path.Combine(root, "TextureCache", "atlas-checked2.txt");
+				// Recheck pages once with direction-aware tile validation.
+				string list = string.IsNullOrEmpty(root) ? null : Path.Combine(root, "TextureCache", "atlas-checked3.txt");
 				cacheRoot = string.IsNullOrEmpty(root) ? null : Path.Combine(root, "TextureCache");
 				var checkedKeys = new HashSet<string>(list != null && File.Exists(list) ? File.ReadAllLines(list) : new string[0]);
 				string test = Settings.Get("atlasCheckTest", "");
@@ -635,7 +635,7 @@ namespace PortMobile
 		/// Such a page cannot be mended here (the textures are drawn into a page when it is baked); its cache entry goes (the
 		/// ASTC file now; the engine's pack at the next start, PortHooks.DropAtlasCacheIfAsked) and the player is told that
 		/// the next start bakes it again. Which way up the page is read back is not assumed: the tiles are looked at both
-		/// ways, and the one with fewer empty tiles counts.
+		/// ways. Resolve a tie by comparing the original alpha silhouettes at disputed locations.
 		/// </summary>
 		private static bool MissingTiles(StaticTextureAtlas atlas, UnityEngine.Texture2D page, string key, byte[] level0, int width, int height, Kind kind, bool srgb)
 		{
@@ -668,31 +668,78 @@ namespace PortMobile
 					}
 				}
 			}
-			List<UnityEngine.Texture> candidates = empty[0].Count <= empty[1].Count ? empty[0] : empty[1];
-			var missing = new List<string>();
-			foreach (UnityEngine.Texture texture in candidates)
+			string retryId = Hash((key ?? page.name) + " " + kind + " " + width + "x" + height);
+			var sources = new Dictionary<UnityEngine.Texture, uint>();
+			uint Source(UnityEngine.Texture texture)
 			{
-				if (HasContent(texture as UnityEngine.Texture2D))
+				if (!sources.TryGetValue(texture, out uint result))
+					sources[texture] = result = SourceMask(texture as UnityEngine.Texture2D);
+				return result;
+			}
+			uint Sample(UnityEngine.Rect rect, int way, int grid)
+			{
+				uint bits = 0;
+				for (int i = 0; i < grid * grid; i++)
 				{
-					missing.Add(texture.name);
+					float inset = grid == 5 ? 0.15f : 0.05f;
+					float step = (1f - 2 * inset) / (grid - 1);
+					float u = rect.x + rect.width * (inset + step * (i % grid));
+					float v = rect.y + rect.height * (inset + step * (i / grid));
+					if (Alpha(level0, 0, width, height, u, way == 0 ? v : 1f - v, kind, srgb, texels) < 16) continue;
+					if (grid != 5) return 1;
+					bits |= 1u << i;
 				}
+				return bits;
+			}
+
+			int scoreA = 0, scoreB = 0;
+			if (empty[0].Count == empty[1].Count && empty[0].Count > 0)
+			{
+				// Read back only disputed textures. Limit extra GPU work on damaged pages.
+				foreach (var texture in empty[0].Except(empty[1]).Take(4).Concat(empty[1].Except(empty[0]).Take(4)))
+				{
+					var rect = tiles[texture].uvRect;
+					uint src = Source(texture);
+					scoreA += AtlasDirection.Score(src, Sample(rect, 0, 5));
+					scoreB += AtlasDirection.Score(src, Sample(rect, 1, 5));
+				}
+			}
+			int direction = AtlasDirection.Choose(empty[0].Count, empty[1].Count, scoreA, scoreB);
+			var candidates = direction < 0 ? empty[0].Intersect(empty[1]) : empty[direction];
+			var missing = new List<string>();
+			foreach (var texture in candidates)
+			{
+				var rect = tiles[texture].uvRect;
+				if (direction != 1 && Sample(rect, 0, 9) != 0) continue;
+				if (direction != 0 && Sample(rect, 1, 9) != 0) continue;
+				if (System.Numerics.BitOperations.PopCount(Source(texture)) >= 3) missing.Add(texture.name);
 			}
 			if (missing.Count == 0)
 			{
+				if (direction < 0 && empty[0].Count != 0 && empty[0].Except(empty[1]).Any())
+				{
+					Console.WriteLine("[mobile] atlas check: ambiguous orientation on " + page.name + ", cache retained");
+					return true; // Inconclusive: do not persist as a known-good page.
+				}
+				try { AtlasDirection.Healthy(cacheRoot, retryId); } catch (IOException) { } catch (UnauthorizedAccessException) { }
 				return false;
 			}
 			lastMissingCount += missing.Count;
 			string names = string.Join(", ", missing.Take(8)) + (missing.Count > 8 ? " ..." : "");
-			bool dropped = kind == Kind.Astc ? PortHooks.Astc.DropAtlasPage(key) : AskRebuild(page.name + ": " + missing.Count + " textures missing (" + names + ")");
+			bool dropped = AskRebuild(retryId, page.name + ": " + missing.Count + " textures missing (" + names + ")",
+				kind == Kind.Astc ? () => PortHooks.Astc.DropAtlasPage(key) : null);
 			Console.WriteLine("[mobile] atlas check: " + page.name + " (" + width + "x" + height + ", " + (atlas.AdoptedFromCache ? "from the engine's cache" : "made in this run") + "): " + missing.Count + " of " + tiles.Count
 				+ " textures are not in it (" + names + "; empty tiles " + empty[0].Count + " / " + empty[1].Count + " read either way up); "
-				+ (dropped ? "its cache entry goes, the next start bakes it again" : "its cache entry could not be dropped"));
-			if (dropped && !rebuildSaid)
+				+ (dropped ? "its cache entry goes, the next start bakes it again" : "cache retained (already retried or unavailable)"));
+			if (!rebuildSaid)
 			{
 				rebuildSaid = true;
 				string text = Texts.Chinese
-					? "有 " + missing.Count + " 张贴图在图集缓存里缺失（比如 " + string.Join("、", missing.Take(3)) + "），这些东西会看不见。缓存已清除，重启游戏后会重新生成图集（第一次启动会慢一些）。"
-					: missing.Count + " textures are missing from a cached texture atlas (such as " + string.Join(", ", missing.Take(3)) + "), so those things are invisible. The cache was cleared: restart the game and the atlas is made again (the first start takes a little longer).";
+					? "有 " + missing.Count + " 张贴图在图集缓存里缺失（比如 " + string.Join("、", missing.Take(3)) + "），已安排重建图集，下次启动可能稍慢。"
+					: missing.Count + " textures are missing from a cached texture atlas (such as " + string.Join(", ", missing.Take(3)) + "), the atlas will be rebuilt at the next start.";
+				if (!dropped)
+					text = Texts.Chinese ? "图集仍有疑似缺图（" + names + "），已保留缓存。请导出日志排查，无需反复重启。"
+						: "Possible missing atlas textures (" + names + "). Cache retained. Please export logs.";
 				Find.WindowStack.Add(new Dialog_MessageBox(text));
 			}
 			return true;
@@ -721,15 +768,15 @@ namespace PortMobile
 			}
 		}
 
-		/// <summary>Whether a texture is solid at 3 or more of the 5 x 5 points over its middle (level 0, read back from the GPU).</summary>
-		private static bool HasContent(UnityEngine.Texture2D texture)
+		/// <summary>5 x 5 alpha silhouette of the original texture at level zero.</summary>
+		private static uint SourceMask(UnityEngine.Texture2D texture)
 		{
 			try
 			{
 				Waylith.Rendering.Texture2D core = texture?.CoreTexture;
 				if (core == null || texture.width < 4 || texture.height < 4 || !core.EnsureResident() || core.GpuResource == null)
 				{
-					return false;
+					return 0;
 				}
 				GpuTextureAllocation gpu = core.GpuResource;
 				Kind kind;
@@ -748,39 +795,39 @@ namespace PortMobile
 					kind = Kind.Rgba;
 					break;
 				default:
-					return false;
+					return 0;
 				}
 				bool srgb = gpu.Format == VkFormat.Bc7SRGBBlock || gpu.Format == VkFormat.Astc4X4SRGBBlock || gpu.Format == VkFormat.R8G8B8A8SRGB;
 				int width = texture.width, height = texture.height;
 				// This probe samples level zero only. The smaller compressed levels may not fit a linear readback.
-				if (gpu.MipCount < 1 || !AtlasSafety.CanRead(width, height, 1, kind != Kind.Rgba)) return false;
+				if (gpu.MipCount < 1 || !AtlasSafety.CanRead(width, height, 1, kind != Kind.Rgba)) return 0;
 				byte[][] levels = GpuTextureService.ReadbackTexture2DLevels(gpu, width, height, 1, kind == Kind.Rgba ? 4 : 1);
 				if (!AtlasSafety.Complete(levels, width, height, 1, kind != Kind.Rgba))
 				{
-					return false;
+					return 0;
 				}
 				// Level 0, at the points the tile was looked at (the grid is the same either way up): a smaller level blurs an
 				// outline into the middle (the crafting spot's frame, hollow inside, looked filled at 4 x 4).
 				var texels = new byte[64];
-				int filled = 0;
+				uint filled = 0;
 				for (int i = 0; i < 25; i++)
 				{
 					if (Alpha(levels[0], 0, width, height, 0.15f + 0.7f * (i % 5) / 4f, 0.15f + 0.7f * (i / 5) / 4f, kind, srgb, texels) > 128)
 					{
-						filled++;
+						filled |= 1u << i;
 					}
 				}
-				return filled >= 3;
+				return filled;
 			}
 			catch (Exception e)
 			{
 				Console.WriteLine("[mobile] atlas check: " + texture?.name + " could not be read back: " + e.Message);
-				return false;
+				return 0;
 			}
 		}
 
-		/// <summary>For the engine's BC7 pages: the next start drops its cached pages before it bakes (PortHooks reads the file).</summary>
-		private static bool AskRebuild(string why)
+		/// <summary>One rebuild request per page until a successful check.</summary>
+		private static bool AskRebuild(string id, string why, Func<bool> drop)
 		{
 			if (cacheRoot == null)
 			{
@@ -788,8 +835,7 @@ namespace PortMobile
 			}
 			try
 			{
-				File.AppendAllText(Path.Combine(cacheRoot, "atlas-rebuild.txt"), why + "\n");
-				return true;
+				return AtlasDirection.RequestOnce(cacheRoot, id, why, drop);
 			}
 			catch (Exception e)
 			{

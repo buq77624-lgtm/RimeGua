@@ -121,20 +121,18 @@ namespace PortWorkshop
         }
 		private static long connectAttemptSeq;
 		private static volatile bool switchRequested;
-		private static readonly HashSet<string> badCmEndpoints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
 
 		private static readonly (string host, int port)[] SeedWsServers = new[]
 		{
-			("ext1-hkg1.steamserver.net", 443),
-			("ext2-hkg1.steamserver.net", 443),
-			("ext1-sgp1.steamserver.net", 443),
-			("ext2-sgp1.steamserver.net", 443),
-			("ext1-tyo1.steamserver.net", 443),
-			("ext1-sha1.steamserver.net", 443),
-			("ext1-pek1.steamserver.net", 443),
-			("ext1-can1.steamserver.net", 443),
-			("cmp1-iad1.steamserver.net", 443),
-			("cmp2-iad1.steamserver.net", 443),
+			("cmp2-hkg1.steamserver.net", 443),
+			("cmp2-tyo3.steamserver.net", 443),
+			("cmp2-sgp1.steamserver.net", 443),
+			("cmp1-hkg1.steamserver.net", 27019),
+			("cmp1-sgp1.steamserver.net", 27019),
+			("cmp1-tyo3.steamserver.net", 27019),
+			("cmp2-lax1.steamserver.net", 443),
+			("cmp1-sea1.steamserver.net", 443),
 		};
 
 #if HEADLESS_WORKSHOP
@@ -203,13 +201,61 @@ namespace PortWorkshop
 		private static int logOnAttempts;
 		private static readonly object serversLock = new object();
 
-		private static string BestCmFile => Path.Combine(PrivateDir,
+        private static volatile string transport = "other";
+        private static string BestCmFile => CmRoutes.CacheFile(PrivateDir,
 #if HEADLESS_WORKSHOP
-            Guest ? "guest_cm.txt" : "personal_cm.txt"
+            Guest,
 #else
-            "best_cm.txt"
+            false,
 #endif
-        );
+            transport);
+
+        private static volatile bool selectedWs;
+        private static volatile string selectedNetwork;
+        private static volatile ServerRecord selectedRoute;
+        private static ServerRecord standby;
+        private static long standbyUntil;
+        private static int standbyMs;
+        private static long beganAt;
+        private static readonly Dictionary<string,long> cooldown = new(StringComparer.OrdinalIgnoreCase);
+
+        private static bool Cooling(string host)
+        {
+            lock (cooldown) return cooldown.TryGetValue(host, out long until) && Environment.TickCount64 < until;
+        }
+
+        private static void Avoid(string host)
+        {
+            if (string.IsNullOrEmpty(host)) return;
+            var route = selectedRoute;
+            lock (cooldown)
+            {
+                if (cooldown.Count >= 128) cooldown.Clear();
+                cooldown[host] = Environment.TickCount64 + 60000;
+                if (route != null)
+                {
+                    var (name,port) = ExtractHostPort(route.EndPoint);
+                    cooldown[name + ":" + port] = Environment.TickCount64 + 60000;
+                }
+            }
+        }
+
+#if HEADLESS_WORKSHOP
+        internal static void NetworkChanged(string bucket)
+        {
+            transport = bucket;
+            selectedNetwork = null;
+            selectedRoute = null;
+            Interlocked.Exchange(ref standby, null);
+            lock (cooldown) cooldown.Clear();
+            if (!CmRoutes.CanRetryNow(wanted, connected, State == SessionState.Connecting,
+                SteamAccess.Blocked(PrivateDir), bucket)) return;
+            // Do not interrupt active downloads, Steam Guard or an in-flight account logon.
+            retryCount = wsConsecutiveFailures = 0;
+            if (connected || State != SessionState.Connecting || !wanted) return;
+            RebuildAndReconnect();
+        }
+#endif
 
 		private sealed class HybridServerListProvider : IServerListProvider
 		{
@@ -382,7 +428,7 @@ namespace PortWorkshop
 			}
 
 			lock (serversLock) { servers = null; }
-			Log("net config: mode=" + NetMode + ", cell=" + PreferredCellId + ", proxy=" + (string.IsNullOrEmpty(ActiveProxyUrl) ? "direct" : ActiveProxyUrl) + ", conc=" + ChunkConcurrency);
+			Log("net config: mode=" + NetMode + ", cell=" + PreferredCellId + ", proxy=" + (string.IsNullOrEmpty(ActiveProxyUrl) ? "direct" : "configured") + ", conc=" + ChunkConcurrency);
 
 			if (reconnect && needClientRebuild)
 			{
@@ -400,6 +446,8 @@ namespace PortWorkshop
 			lock (starting)
 			{
 				old = client;
+                Interlocked.Exchange(ref standby, null);
+                switchRequested = logOnElsewhere = false;
                 Interlocked.Increment(ref retryEpoch);
                 Interlocked.Increment(ref connectAttemptSeq);
                 Interlocked.Exchange(ref connectingInProgress,0);
@@ -521,13 +569,14 @@ namespace PortWorkshop
 			}
 		}
 
-		private static void SaveBestCm(EndPoint ep, int rttMs)
+		private static void SaveBestCm(EndPoint ep)
 		{
 			try
 			{
 				var (h, p) = ExtractHostPort(ep);
 				if (string.IsNullOrEmpty(h) || p <= 0) return;
-				File.WriteAllText(BestCmFile, h + "|" + p + "|" + rttMs);
+				if (selectedNetwork != transport || !string.IsNullOrEmpty(ActiveProxyUrl) || NetMode == "off") return;
+                File.WriteAllText(BestCmFile, h + "|" + p + "|" + (selectedWs ? "ws" : "tcp"));
 			}
 			catch (Exception) { }
 		}
@@ -538,15 +587,14 @@ namespace PortWorkshop
 			{
 				if (!File.Exists(BestCmFile) || DateTime.UtcNow-File.GetLastWriteTimeUtc(BestCmFile)>TimeSpan.FromDays(1)) return null;
 				string[] parts = File.ReadAllText(BestCmFile).Trim().Split('|');
-				if (parts.Length >= 2 && !string.IsNullOrWhiteSpace(parts[0]) && int.TryParse(parts[1], out int port) && port > 0)
-				{
-					string addr = parts[0].Trim() + ":" + port;
-					lock (badCmEndpoints)
-					{
-						if (badCmEndpoints.Contains(parts[0].Trim() + ":" + port)) return null;
-					}
-					return port == 443 ? ServerRecord.CreateWebSocketServer(addr) : ServerRecord.CreateDnsSocketServer(addr);
-				}
+				if (parts.Length == 3 && !string.IsNullOrWhiteSpace(parts[0]) &&
+                    int.TryParse(parts[1], out int port) && port > 0 && port <= 65535)
+                {
+                    string addr = parts[0].Trim() + ":" + port;
+                    bool ws = parts[2] == "ws";
+                    if ((!ws && parts[2] != "tcp") || Cooling(addr) || !CmRoutes.Eligible(ws, NetMode)) return null;
+                    return ws ? ServerRecord.CreateWebSocketServer(addr) : ServerRecord.CreateDnsSocketServer(addr);
+                }
 			}
 			catch (Exception) { }
 			return null;
@@ -554,7 +602,7 @@ namespace PortWorkshop
 
 		private static void ClearBestCm()
 		{
-			try { if (File.Exists(BestCmFile)) File.Delete(BestCmFile); }
+			try { if (selectedNetwork == transport && File.Exists(BestCmFile)) File.Delete(BestCmFile); }
 			catch (Exception) { }
 		}
 
@@ -577,6 +625,91 @@ namespace PortWorkshop
 			}
 		}
 
+        private static void BeginRoute(SteamClient target, ServerRecord record, int ms, long attempt)
+        {
+            var (host, port) = ExtractHostPort(record.EndPoint);
+            selectedRoute = record;
+            selectedNetwork = transport;
+            selectedWs = (record.ProtocolTypes & ProtocolTypes.WebSocket) != 0;
+            ConnectedHost = host + ":" + port;
+            ConnectedPingMs = ms;
+            ConnectPhase = (ms < 0 ? "复用上次登录线路" : "线路已验证") +
+                (selectedWs ? " · WebSocket" : " · TCP") + "，握手中…";
+            Log("CM route " + transport + " " + (ms < 0 ? "cached" : "verified") +
+                " after " + (Environment.TickCount64 - beganAt) + " ms");
+            ArmConnectWatchdog(target, attempt);
+            target.Connect(record);
+        }
+
+        private static async Task<(ServerRecord record, int ms)> SelectRoute(SteamClient target, ServerRecord exclude)
+        {
+            // GetAllEndPoints may synchronously refresh an expired Steam directory. Start it
+            // on a worker and use the local list and built-in hosts if it misses our budget.
+            var directory = Task.Run(() => {
+                try { return target.Servers.GetAllEndPoints(); }
+                catch (Exception) { return Array.Empty<ServerRecord>(); }
+            });
+            var routes = new List<ServerRecord>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (exclude != null) seen.Add(RecordKey(exclude));
+            string mode = NetMode;
+            string network = transport;
+            int failures = wsConsecutiveFailures;
+            void Add(ServerRecord record)
+            {
+                if (record == null || routes.Count >= 12) return;
+                var (host, port) = ExtractHostPort(record.EndPoint);
+                bool ws = (record.ProtocolTypes & ProtocolTypes.WebSocket) != 0;
+                if (string.IsNullOrEmpty(host) || port <= 0 || Cooling(host + ":" + port)
+                    || !CmRoutes.Eligible(ws,mode) || (!ws && (record.ProtocolTypes & ProtocolTypes.Tcp) == 0)) return;
+                if (seen.Add(RecordKey(record))) routes.Add(record);
+            }
+
+            await Task.WhenAny(directory, Task.Delay(120)).ConfigureAwait(false);
+            var available = directory.IsCompletedSuccessfully ? directory.Result : Array.Empty<ServerRecord>();
+            if (available.Length == 0)
+            {
+                try
+                {
+                    var local = new FileStorageServerListProvider(Path.Combine(PrivateDir,
+#if HEADLESS_WORKSHOP
+                        Guest ? "servers" : "personal_servers"
+#else
+                        "servers"
+#endif
+                    ));
+                    available = (await local.FetchServerListAsync().ConfigureAwait(false))?.ToArray() ?? Array.Empty<ServerRecord>();
+                }
+                catch (Exception) { }
+            }
+            // Mix transports in the first five parallel slots. Stalled WS hosts cannot starve TCP.
+            var wsList = CmRoutes.Diverse(available.Where(r => (r.ProtocolTypes & ProtocolTypes.WebSocket) != 0)
+                .Concat(SeedWsServers.Select(seed => ServerRecord.CreateWebSocketServer(seed.host + ":" + seed.port))),
+                r => ExtractHostPort(r.EndPoint));
+            var tcpList = available.Where(r => (r.ProtocolTypes & ProtocolTypes.Tcp) != 0 &&
+                (r.ProtocolTypes & ProtocolTypes.WebSocket) == 0);
+            using var tcp = tcpList.GetEnumerator();
+            foreach (var ws in wsList)
+            {
+                Add(ws);
+                if (routes.Count >= 12) break;
+                if (mode != "ws" && routes.Count % 3 == 1 && tcp.MoveNext()) Add(tcp.Current);
+            }
+            while (routes.Count < 12 && tcp.MoveNext()) Add(tcp.Current);
+            if (!ReferenceEquals(target,client) || (!wanted && !checking) || connected || network != transport) return (null, -1);
+            var probes = routes.Select(record => {
+                var (host,port) = ExtractHostPort(record.EndPoint);
+                bool ws = (record.ProtocolTypes & ProtocolTypes.WebSocket) != 0;
+                return CmRoutes.Share(network + ":" + RecordKey(record),
+                    () => CmRoutes.Probe(host,port,ws,ProbeTcpRttAsync));
+            }).ToList();
+            int pick = await CmSelection.Pick(probes, (i,ms) => CmSelection.Score(ms,
+                (routes[i].ProtocolTypes & ProtocolTypes.WebSocket) != 0, false, failures, mode == "auto"),
+                i => mode == "auto" && failures % 2 == 0 && (routes[i].ProtocolTypes & ProtocolTypes.WebSocket) == 0)
+                .ConfigureAwait(false);
+            return pick >= 0 ? (routes[pick], probes[pick].Result) : (null, -1);
+        }
+
 		private static void StartFastConnect()
 		{
 			long myAttempt;
@@ -587,14 +720,22 @@ namespace PortWorkshop
                 Interlocked.Increment(ref retryEpoch);
             }
             SteamClient targetClient = client;
+            beganAt = Environment.TickCount64;
+            selectedNetwork = null;
+            selectedRoute = null;
             ConnectedHost = "";
             ConnectedPingMs = -1;
 			Task.Run(async () =>
 			{
 				try
 				{
-					if (targetClient == null || !ReferenceEquals(client, targetClient)) return;
+					if (targetClient == null || !ReferenceEquals(client, targetClient) || myAttempt != Interlocked.Read(ref connectAttemptSeq)) return;
 					if (connected || (!wanted && !checking)) return;
+                    if (transport == "offline")
+                    {
+                        ConnectPhase = "网络不可用，等待连接恢复…";
+                        return;
+                    }
 
 					if (TryParseProxyEndpoint(ActiveProxyUrl, out _, out string proxyHost, out int proxyPort))
 					{
@@ -626,99 +767,51 @@ namespace PortWorkshop
 						return;
 					}
 
-					// Reserve three of twelve slots for raw TCP in auto/all. Explicit WS stays WS-only.
-                    bool dual = NetMode == "auto" || NetMode == "all";
-                    var cached = TryLoadBestCm();
-					var candidates = new List<(ServerRecord rec, string host, int port, bool isWs)>();
-					var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-					void AddCandidate(ServerRecord rec)
-					{
-						if (rec == null || candidates.Count >= 12) return;
-						var (h, p) = ExtractHostPort(rec.EndPoint);
-						if (string.IsNullOrEmpty(h) || p <= 0) return;
-						string hp = h + ":" + p;
-						lock (badCmEndpoints)
-						{
-							if (badCmEndpoints.Contains(hp)) return;
-						}
-						bool ws = (rec.ProtocolTypes & ProtocolTypes.WebSocket) != 0;
-                        if (ws && dual && candidates.Count >= 9) return;
-						if ("ws".Equals(NetMode, StringComparison.OrdinalIgnoreCase) && !ws) return;
-						if (seen.Add(hp + ":" + (ws ? "W" : "T")))
-						{
-							candidates.Add((rec, h, p, ws));
-						}
-					}
-
-					AddCandidate(cached);
-					try
-					{
-						foreach (ServerRecord r in targetClient.Servers.GetAllEndPoints())
-						{
-							if ((r.ProtocolTypes & ProtocolTypes.WebSocket) != 0) AddCandidate(r);
-						}
-					}
-					catch (Exception) { }
-
-					foreach (var seed in SeedWsServers)
-					{
-						AddCandidate(ServerRecord.CreateWebSocketServer(seed.host + ":" + seed.port));
-					}
-
-					if (dual)
-					{
-						try
-						{
-							foreach (ServerRecord r in targetClient.Servers.GetAllEndPoints())
-							{
-                                if ((r.ProtocolTypes & ProtocolTypes.Tcp)==0) continue;
-								AddCandidate(r);
-							}
-						}
-						catch (Exception) { }
-					}
-
-					if (candidates.Count == 0)
-					{
-						lock (badCmEndpoints) { badCmEndpoints.Clear(); }
-						foreach (var seed in SeedWsServers)
-						{
-							AddCandidate(ServerRecord.CreateWebSocketServer(seed.host + ":" + seed.port));
-						}
-					}
-
-					ConnectPhase = "正在并行测速 " + candidates.Count + " 个 Steam 节点…";
-					using var stop = new CancellationTokenSource();
-                    var probes = candidates.Select(c => ProbeTcpRttAsync(c.host,c.port,2400,stop.Token)).ToList();
-                    int failures = wsConsecutiveFailures;
-                    int pick = await CmSelection.Pick(probes, (i,ms) => CmSelection.Score(ms,
-                        candidates[i].isWs, ReferenceEquals(candidates[i].rec,cached), failures, NetMode=="auto"))
-                        .ConfigureAwait(false);
-                    stop.Cancel();
-                    if (!ReferenceEquals(client,targetClient) || connected || (!wanted && !checking)
-                        || myAttempt != Interlocked.Read(ref connectAttemptSeq)) return;
-
-                    if (pick >= 0)
+                    bool Current() => ReferenceEquals(client, targetClient) && !connected && (wanted || checking) && transport != "offline"
+                        && myAttempt == Interlocked.Read(ref connectAttemptSeq) && State == SessionState.Connecting;
+                    var ready = Interlocked.Exchange(ref standby, null);
+                    if (ready != null && Environment.TickCount64 < standbyUntil && Current())
                     {
-                        var best = (c: candidates[pick], ms: probes[pick].Result);
-                        ConnectedHost = best.c.host + ":" + best.c.port;
-						ConnectedPingMs = best.ms;
-						ConnectPhase = (best.c.isWs ? "WebSocket " : "TCP ") + best.c.host + " (" + best.ms + "ms)，握手中…";
-						Log("fast-connect picked " + ConnectedHost + " (" + best.ms + "ms)");
-						ArmConnectWatchdog(targetClient, myAttempt);
-						targetClient.Connect(best.c.rec);
-					}
-					else
-					{
-						wsConsecutiveFailures++;
-						ConnectedHost = "";
-						ConnectedPingMs = -1;
-						ConnectPhase = "节点测速超时，尝试默认连接…";
-						Log("fast-connect all probes timed out, falling back to default Connect()");
-						ArmConnectWatchdog(targetClient, myAttempt);
-						targetClient.Connect();
-					}
+                        BeginRoute(targetClient, ready, standbyMs, myAttempt);
+                        return;
+                    }
+                    var cached = TryLoadBestCm();
+                    if (cached != null && wsConsecutiveFailures == 0)
+                    {
+                        if (!Current()) return;
+                        BeginRoute(targetClient, cached, -1, myAttempt);
+                        // Never start a second Steam login. Prepare a transport-only fallback.
+                        await Task.Delay(750).ConfigureAwait(false);
+                        if (!Current()) return;
+                        var alternative = await SelectRoute(targetClient, cached).ConfigureAwait(false);
+                        if (!Current() || alternative.record == null) return;
+                        int grace = (int)Math.Max(0, 2200 - (Environment.TickCount64 - beganAt));
+                        await Task.Delay(grace).ConfigureAwait(false);
+                        if (!Current()) return;
+                        Log("preferred CM still pending, switching to verified fallback");
+                        Avoid(ConnectedHost);
+                        ClearBestCm();
+                        standbyUntil = Environment.TickCount64 + 4000;
+                        standbyMs = alternative.ms;
+                        Interlocked.Exchange(ref standby, alternative.record);
+                        switchRequested = true;
+                        DisconnectPending(targetClient, myAttempt);
+                        return;
+                    }
+
+                    ConnectPhase = NetMode == "ws" ? "正在验证 WebSocket 握手…" : "正在验证 Steam WebSocket 和 TCP 线路…";
+                    var best = await SelectRoute(targetClient, null).ConfigureAwait(false);
+                    if (!Current()) return;
+                    if (best.record != null)
+                    {
+                        BeginRoute(targetClient, best.record, best.ms, myAttempt);
+                    }
+                    else
+                    {
+                        ConnectPhase = "线路检测超时，尝试 Steam 默认节点…";
+                        ArmConnectWatchdog(targetClient, myAttempt);
+                        targetClient.Connect();
+                    }
 				}
 				catch (Exception e)
 				{
@@ -733,6 +826,17 @@ namespace PortWorkshop
 			});
 		}
 
+		private static void DisconnectPending(SteamClient target, long attempt)
+        {
+            // If SteamKit did not create a socket yet, Disconnect can complete without a callback.
+            try { target.Disconnect(); } catch (Exception) { }
+            Task.Delay(550).ContinueWith(_ => {
+                if (ReferenceEquals(client,target) && attempt == Interlocked.Read(ref connectAttemptSeq)
+                    && wanted && !connected && State == SessionState.Connecting)
+                    RebuildAndReconnect();
+            });
+        }
+
 		private static void ArmConnectWatchdog(SteamClient targetClient, long attemptSeq)
 		{
 			Task.Delay(12000).ContinueWith(_ =>
@@ -743,17 +847,13 @@ namespace PortWorkshop
 					Log("connect watchdog 12s timeout on " + ConnectedHost + " -> rotating node");
 					if (!string.IsNullOrEmpty(ConnectedHost))
 					{
-						lock (badCmEndpoints) { badCmEndpoints.Add(ConnectedHost); }
+						Avoid(ConnectedHost);
 					}
 					ClearBestCm();
 					wsConsecutiveFailures++;
 					ConnectPhase = "节点握手超时，自动切换备用节点…";
-					try
-					{
-						endAsked = true;
-						targetClient.Disconnect();
-					}
-					catch (Exception) { }
+                    endAsked = true;
+                    DisconnectPending(targetClient, attemptSeq);
 				}
 			});
 		}
@@ -774,7 +874,7 @@ namespace PortWorkshop
 			Log("user requested node switch");
 			if (!string.IsNullOrEmpty(ConnectedHost))
 			{
-				lock (badCmEndpoints) { badCmEndpoints.Add(ConnectedHost); }
+				Avoid(ConnectedHost);
 			}
 			MarkCurrentServerBad();
 			ClearBestCm();
@@ -819,7 +919,9 @@ namespace PortWorkshop
 			if (!checking)
             {
                 State = SessionState.Off;
+                Interlocked.Exchange(ref standby, null);
                 if (client != null && connected) Disconnect();
+                else if (client != null) RebuildAndReconnect();
             }
 		}
 
@@ -860,7 +962,7 @@ namespace PortWorkshop
 				}
 			}
 			ConnectPhase = "已连接 " + ConnectedHost + "，验证登录中…";
-			Log("connected to " + ConnectedHost);
+			Log("CM handshake after " + (Environment.TickCount64 - beganAt) + " ms");
 			if (!wanted && !checking)
 			{
 				// The window was closed while the connection was being made, or the update check stopped waiting for it.
@@ -898,6 +1000,8 @@ namespace PortWorkshop
 		private static void OnDisconnected(SteamClient.DisconnectedCallback callback)
         {
             connected = false;
+            Interlocked.Increment(ref connectAttemptSeq);
+            Interlocked.Exchange(ref connectingInProgress, 0);
             Interlocked.Increment(ref authOpSeq);
 			bool asked = endAsked;
 			endAsked = false;
@@ -917,9 +1021,9 @@ namespace PortWorkshop
 				State = SessionState.Connecting;
 				ConnectPhase = "连接中断，正在优选备用节点重连…";
 				Message = Texts.Say("和 Steam 的连接断了，正在换节点重连……", "The connection to Steam was lost, reconnecting...");
-				if (!string.IsNullOrEmpty(ConnectedHost)) lock (badCmEndpoints) badCmEndpoints.Add(ConnectedHost);
+				if (!string.IsNullOrEmpty(ConnectedHost)) Avoid(ConnectedHost);
                 ClearBestCm();
-                ScheduleRetry();
+                ScheduleRetry(wsConsecutiveFailures == 1 && retryCount == 0);
 			}
 			else if (wanted && asked)
 			{
@@ -976,7 +1080,10 @@ namespace PortWorkshop
                 if (!Guest && SaveUnconfirmed)
                     Message = "已登录，但未确认本机记录已保存，下次可能需要重新验证。";
 #endif
-				if (client?.CurrentEndPoint != null) SaveBestCm(client.CurrentEndPoint, ConnectedPingMs);
+				// Preserve the selected DNS name for TLS, even if SteamKit reports a resolved IP.
+                var route = selectedRoute;
+                if (route != null) SaveBestCm(route.EndPoint);
+                Log("CM online after " + (Environment.TickCount64 - beganAt) + " ms on " + transport);
 				ConnectPhase = "在线 · " + ConnectedHost + (ConnectedPingMs > 0 ? (" (" + ConnectedPingMs + "ms)") : "") + " · 区域 " + cellId;
 				Log("signed in (account " + client.SteamID.AccountID + ", cell " + cellId + ")");
 				return;
@@ -1039,7 +1146,7 @@ namespace PortWorkshop
 				if (endPoint != null)
 				{
 					var (h, p) = ExtractHostPort(endPoint);
-					if (!string.IsNullOrEmpty(h)) lock (badCmEndpoints) { badCmEndpoints.Add(h + ":" + p); }
+					if (!string.IsNullOrEmpty(h)) Avoid(h + ":" + p);
 					var mark = typeof(SteamKit2.Discovery.SmartCMServerList).GetMethod("TryMark", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
 					if (mark != null)
 					{

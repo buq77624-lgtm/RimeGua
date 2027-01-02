@@ -16,7 +16,7 @@
 
 - 进入「工坊 → 账号」。首次主动连接后，启动器会记住启用状态。个人登录成功后默认恢复个人模式。选「切到匿名并记住」保留加密登录记录，但不再自动登录个人账号。选「退出登录」清除记录。选「关闭后台服务」或「停止服务」取消下次自启。旧版用户升级后首次需明确选择个人登录。
 - [Slay 的会话服务](https://github.com/ModinMobileSTS/SlayTheAmethystModded/blob/2c25e9bffe8b73cf4cb6b0df18b9ee7375003112/app/src/main/java/io/stamethyst/backend/steam/SteamCmSessionService.kt) 在独立进程共享个人连接。[目录缓存](https://github.com/ModinMobileSTS/SlayTheAmethystModded/blob/2c25e9bffe8b73cf4cb6b0df18b9ee7375003112/app/src/main/java/io/stamethyst/backend/steam/SteamCmDirectoryCache.kt) 合并并发刷新并在失败时复用缓存。[节点选择](https://github.com/ModinMobileSTS/SlayTheAmethystModded/blob/2c25e9bffe8b73cf4cb6b0df18b9ee7375003112/app/src/main/java/io/stamethyst/backend/steam/SteamCmSelectionPolicy.kt) 按网络类型记住近期低延迟节点。
-- Gua 的个人订阅和手动云存档复用工坊进程已有的个人连接，公开下载继续走独立匿名连接。分别缓存两个身份登录成功的节点，超过 24 小时不再优先使用。握手、自动登录和临时断线分别处理，重试等待从 1 秒逐步增加到约 30 秒并加少量随机延迟。速率限制仍遵守 30 分钟冷却，过期凭据需重新登录。不会自动重试状态不明的写操作。
+- Gua 的个人订阅和手动云存档复用工坊进程已有的个人连接，公开下载继续走独立匿名连接。按身份与网络类型分别缓存 24 小时内登录成功的节点。未设置加速开关时默认自动选线，保留手动关闭和代理配置。直连自动选线优先试上次成功线路，750 毫秒后仍在握手则并行验证备用线路，WebSocket 候选需完成实际握手。游客和个人仅共享短期测速结果。网络恢复会唤醒等待重连的会话，不打断登录验证。握手、自动登录和临时断线分别处理，首次断线快速重试，持续失败逐步延长到约 30 秒并加少量随机延迟。速率限制仍遵守 30 分钟冷却，过期凭据需重新登录。不会自动重试状态不明的写操作。
 
 ## 使用与恢复
 

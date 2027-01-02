@@ -33,7 +33,7 @@ final class WorkshopConnection {
         } else if (valid && !snap.connectPhase.isEmpty()) {
             line = "状态：" + snap.connectPhase;
         } else {
-            line = accelerated ? "CM 节点：等待连接（多节点 TCP 测速优选）" : "CM 节点：直连 Steam（未启用加速，不测速选节点）";
+            line = accelerated ? "CM 节点：等待连接（WebSocket 握手与 TCP 测速）" : "CM 节点：直连 Steam（未启用加速，不测速选节点）";
         }
         nodes = valid && !snap.cdnHost.isEmpty() ? line + "\nCDN 分发：" + snap.cdnHost : line;
         connectLabel = !running ? "立即连接" : (accelerated ? "换节点重连" : "重新连接");

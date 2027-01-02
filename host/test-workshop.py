@@ -30,6 +30,7 @@ if (build / "kxml2.jar").is_file():
 else:
     print("Skipping XML parser checks (place kxml2-2.3.0.jar at build/kxml2.jar to enable).")
 suites = {
+    "AtlasDirection": ("ATLAS_DIRECTION_TEST", ["../mobile/AtlasDirection"]),
     "SteamPolicy": ("STEAM_POLICY_TEST", ["SteamPolicy"]),
     "CloudCommands": ("CLOUD_IPC_TEST", ["CloudSaves", "CloudSync", "CloudCommands"]),
     "CloudSaves": ("CLOUD_TEST", ["CloudSaves", "CloudSync"]),

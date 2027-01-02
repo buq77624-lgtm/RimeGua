@@ -344,6 +344,7 @@ namespace PortWorkshop
 			Downloads.ModsFolder = Path.Combine(extDir, "game", "Mods");
 			Downloads.GameVersion = ReadGameVersion(Path.Combine(extDir, "game", "Version.txt"));
 			LoadAndApplyNetConfig(ipcDir);
+            PollNetwork();
 
 			Console.WriteLine("[workshop-host] started for " + Downloads.ModsFolder + " (ver " + Downloads.GameVersion + ")");
 			Session.Start();
@@ -353,6 +354,7 @@ namespace PortWorkshop
 			long tick = 0;
 			while (!shutdownRequested)
 			{
+				if (tick % 5 == 0) PollNetwork();
 				queue.Pump();
 				ProcessCommands();
 				WriteStateSnapshot(force: (tick % 8 == 0));
@@ -600,6 +602,25 @@ namespace PortWorkshop
 			if (el.ValueKind == JsonValueKind.Number && el.TryGetUInt32(out uint v)) return v;
 			return uint.TryParse(el.ToString(), out uint parsed) ? parsed : fallback;
 		}
+
+        private static string networkStamp;
+        private static void PollNetwork()
+        {
+            try
+            {
+                string file = Path.Combine(privateIpc,"network.txt");
+                if (!File.Exists(file)) return;
+                string stamp = File.ReadAllText(file).Trim();
+                if (stamp == networkStamp || stamp.Length == 0) return;
+                networkStamp = stamp;
+                string bucket = CmRoutes.Bucket(stamp.Split('|')[0]);
+                CmRoutes.Invalidate();
+                Session.NetworkChanged(bucket);
+                Personal.NetworkChanged(bucket);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
 
 		private static void LoadAndApplyNetConfig(string folder)
 		{
